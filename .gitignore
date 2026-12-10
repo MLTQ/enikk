@@ -1,0 +1,8 @@
+/build/
+/pkgbuild/pkg/
+/pkgbuild/src/
+*.pkg.tar.*
+*.user
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect width="64" height="64" rx="14" fill="#141418"/>
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="none" stroke="#FFD60A" stroke-width="2.5" stroke-opacity="0.85"/>
+  <!-- Directed ML graph arcs -->
+  <path d="M18 32 C26 32, 29 19, 44 19" fill="none" stroke="#5cc8e6" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M18 32 C26 32, 29 45, 44 45" fill="none" stroke="#FFD60A" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M46 23 L46 41" fill="none" stroke="#63d48c" stroke-width="2.2" stroke-dasharray="3 3" stroke-linecap="round"/>
+  <!-- Agent node -->
+  <circle cx="16" cy="32" r="6" fill="#63d48c"/>
+  <!-- GPU 0 & GPU 1 model nodes -->
+  <rect x="40" y="13" width="12" height="12" rx="3" fill="#5cc8e6"/>
+  <rect x="40" y="39" width="12" height="12" rx="3" fill="#FFD60A"/>
+</svg>

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+mkdir -p "$ROOT/build"
+cd "$ROOT/build"
+
+qmake6 "$ROOT/enikk.pro"
+make -j"$(nproc)"
+
+# Build the tiny standalone loopback capture helper alongside the main binary.
+gcc -O2 -Wall -Wextra -o "$ROOT/build/enikk-tap" "$ROOT/src/tap_helper.c"
+
+echo "Built $ROOT/build/enikk and $ROOT/build/enikk-tap"

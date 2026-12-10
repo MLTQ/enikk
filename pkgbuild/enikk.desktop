@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Enikk
+Name[da]=Enikk
+Comment=Live multi-GPU ML topology, timeline, and prompt visualizer
+Comment[da]=Live multi-GPU ML-topologi, tidslinje og prompt-visualisering
+Exec=enikk
+Icon=enikk
+Terminal=false
+Categories=Development;System;Monitor;
+StartupWMClass=enikk

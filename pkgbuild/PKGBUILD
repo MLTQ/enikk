@@ -1,0 +1,25 @@
+pkgname=enikk
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Live multi-GPU model topology, timeline, and prompt/response visualizer for local ML stacks'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland')
+makedepends=('gcc' 'make')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/.."
+  ./bin/build
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 build/enikk "$pkgdir/usr/bin/enikk"
+  install -Dm755 build/enikk-tap "$pkgdir/usr/lib/enikk/enikk-tap"
+  install -Dm644 sdk/enikk_trace.py "$pkgdir/usr/share/enikk/sdk/enikk_trace.py"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$startdir/enikk.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/enikk.svg"
+  install -Dm644 "$startdir/enikk.desktop" "$pkgdir/usr/share/applications/enikk.desktop"
+}
