@@ -16,6 +16,7 @@
 #include "theme.h"
 #include "timeline_canvas.h"
 #include "translator.h"
+#include "usage_graph.h"
 
 namespace {
 
@@ -93,6 +94,7 @@ int main(int argc, char *argv[]) {
 
     qmlRegisterType<EdgeCanvas>("Enikk", 1, 0, "EdgeCanvas");
     qmlRegisterType<TimelineCanvas>("Enikk", 1, 0, "TimelineCanvas");
+    qmlRegisterType<UsageGraph>("Enikk", 1, 0, "UsageGraph");
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

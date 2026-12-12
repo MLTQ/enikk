@@ -112,9 +112,19 @@ void EdgeCanvas::rebuildGeometry() {
                 c1 = QPointF(p0.x() + offset * 0.5, p0.y() + (topToBottom ? bend : -bend));
                 c2 = QPointF(p3.x() + offset * 0.5, p3.y() + (topToBottom ? -bend : bend));
             }
+        } else if (srcZone == QLatin1String("agents") && dstZone == QLatin1String("agents") && colDelta >= 1) {
+            // Multi-column Left-mode Agents bay: gentle tight curve across the narrow sub-column gap.
+            const bool leftToRight = dx >= 0;
+            p0 = QPointF(leftToRight ? src.right() : src.left(), sc.y() + offset * 0.25);
+            p3 = QPointF(leftToRight ? dst.left() : dst.right(), dc.y() + offset * 0.25);
+            const qreal horizGap = std::abs(p3.x() - p0.x());
+            const qreal bend = qBound(10.0, horizGap * 0.45 + 6.0, 42.0);
+            c1 = QPointF(p0.x() + (leftToRight ? bend : -bend), p0.y() + offset * 0.4);
+            c2 = QPointF(p3.x() + (leftToRight ? -bend : bend), p3.y() + offset * 0.4);
+            labelPercent = 0.5;
         } else if (colDelta == 0) {
             // Same column: route cleanly along the right gutter so curves never slice across cards.
-            const qreal bow = 28.0 + std::abs(offset) + qMin(22.0, std::abs(dy) * 0.06);
+            const qreal bow = 22.0 + std::abs(offset) + qMin(18.0, std::abs(dy) * 0.05);
             p0 = QPointF(src.right(), sc.y());
             p3 = QPointF(dst.right(), dc.y());
             c1 = QPointF(src.right() + bow, sc.y());
@@ -133,7 +143,7 @@ void EdgeCanvas::rebuildGeometry() {
             c1 = QPointF(p0.x() + (leftToRight ? bend : -bend), p0.y() + offset + arcY);
             c2 = QPointF(p3.x() + (leftToRight ? -bend : bend), p3.y() + offset + arcY);
             // Place pills cleanly in the open gutter beside the destination bay for skip edges.
-            labelPercent = skipColumn ? 0.90 : 0.5;
+            labelPercent = skipColumn ? 0.86 : 0.5;
         }
 
         QPainterPath path;

@@ -6,8 +6,9 @@ Enikk is a native C++ / Qt Quick desktop app for Omarchy that visualizes your li
 
 ## Features
 
-- **Zero-config multi-GPU topology**: Adapts automatically to any GPU layout — 1, 2, 4, or 8+ NVIDIA GPUs via dynamic NVML (`libnvidia-ml.so.1`), AMD GPUs via Linux `amdgpu` DRM sysfs (including hybrid NVIDIA + AMD rigs), or CPU-only hosts. GPU bays scale proportionally to each card's total VRAM, and resident process cards scale vertically by live VRAM usage. Reads `/proc` process trees, systemd cgroup unit labels, and detected model weights (CLI flags, open FDs, and memory-mapped `.gguf` / `.safetensors` / `.onnx` / `.pt` files), while hiding desktop browser/compositor GPU noise behind a toggle (`D`).
-- **Live connection graph**: Queries Linux `NETLINK_SOCK_DIAG` (`AF_INET`, `AF_INET6`, `AF_UNIX`, and `tcp_info` byte counters) without root to render animated caller → callee curves with live throughput pulses, 60-second decay trails, and dashed parent-child spawn edges. Switch the **Agents & Clients** lane between **Left** and **Bottom** (`L`), and clean up VRAM directly with two-step armed `SIGKILL` / `SIGTERM`.
+- **Zero-config, zero-scroll multi-GPU topology**: Adapts automatically to any GPU layout — 1, 2, 4, or 8+ NVIDIA GPUs via dynamic NVML (`libnvidia-ml.so.1`), AMD GPUs via Linux `amdgpu` DRM sysfs (including hybrid NVIDIA + AMD rigs), or CPU-only hosts — and scales cleanly to any window size without scrolling. GPU bays scale proportionally to each card's total VRAM, and resident process cards scale vertically by live VRAM usage. Reads `/proc` process trees, systemd cgroup unit labels, and detected model weights (CLI flags, open FDs, and memory-mapped `.gguf` / `.safetensors` / `.onnx` / `.pt` files), while hiding desktop browser/compositor GPU noise behind a toggle (`D`).
+- **Per-model live usage graphs**: Every card embeds a live utilization waveform — full SM% (solid) + Memory Bandwidth% (dashed) telemetry charts with gridlines and peak readouts on spacious GPU cards, inline sparklines on compact GPU cards, and CPU% sparklines on host agents — so you can tell at a glance which model is driving GPU load.
+- **Live connection graph**: Queries Linux `NETLINK_SOCK_DIAG` (`AF_INET`, `AF_INET6`, `AF_UNIX`, and `tcp_info` byte counters) without root to render animated caller → callee curves with live throughput pulses, 60-second decay trails, and dashed parent-child spawn edges. Switch the **Agents & Clients** lane between **Left** and **Bottom** (`L`), toggle the side inspector (`I`), and clean up VRAM directly with two-step armed `SIGKILL` / `SIGTERM`.
 - **30-minute rolling activity timeline**: Synchronized per-GPU VRAM/SM% waveforms, model load/unload residency spans, and clickable prompt/call markers (`5m` / `15m` / `30m`).
 - **Prompts & responses capture (3 modes)**:
   1. **Zero-config loopback capture (`enikk-tap`)**: Passively captures plaintext local HTTP/1.1, chunked, and SSE streaming payloads on `lo` across all local ML ports (OpenAI, `llama-server`, vLLM, Ollama, Anthropic, ComfyUI, TTS). Grant `CAP_NET_RAW` once:
@@ -57,6 +58,7 @@ enikk snapshot --json                 # Headless JSON snapshot of GPUs, processe
 | `S` | Show / hide parent-child spawn edges |
 | `L` | Switch **Agents & Clients** bar between **Left** and **Bottom** |
 | `T` | Toggle bottom rolling activity timeline |
+| `I` | Toggle side inspector panel |
 | `F` | Reset dragged node positions and zoom |
 | `/` | Focus search filter (models, PIDs, prompts) |
 | `Esc` | Dismiss overlay, clear search, or clear selection |

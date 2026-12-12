@@ -110,10 +110,15 @@ void TimelineCanvas::paint(QPainter *painter) {
             name.remove(QStringLiteral("NVIDIA "));
             gpuTitle = QStringLiteral("GPU %1 · %2").arg(g).arg(name);
         }
+        const bool showSub = laneH >= 34.0;
         painter->setPen(m_foreground);
-        painter->drawText(QRectF(10.0, y0 + 4.0, labelColW - 16.0, 16.0), Qt::AlignLeft | Qt::AlignVCenter, gpuTitle);
-        painter->setPen(m_muted);
-        painter->drawText(QRectF(10.0, y0 + 20.0, labelColW - 16.0, 14.0), Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("VRAM / SM%"));
+        painter->drawText(QRectF(10.0, showSub ? (y0 + 4.0) : y0, labelColW - 16.0, showSub ? 16.0 : laneH),
+                          Qt::AlignLeft | Qt::AlignVCenter, gpuTitle);
+        if (showSub) {
+            painter->setPen(m_muted);
+            painter->drawText(QRectF(10.0, y0 + 20.0, labelColW - 16.0, 14.0),
+                              Qt::AlignLeft | Qt::AlignVCenter, QStringLiteral("VRAM / SM%"));
+        }
 
         // Plot VRAM area + SM% waveform.
         if (ticks.size() >= 2 && g < gpus.size()) {
@@ -211,10 +216,15 @@ void TimelineCanvas::paint(QPainter *painter) {
     painter->setPen(QPen(sep, 1.0));
     painter->drawLine(QPointF(0, exY0), QPointF(w, exY0));
 
+    const bool showExSub = laneH >= 34.0;
     painter->setPen(m_foreground);
-    painter->drawText(QRectF(10.0, exY0 + 4.0, labelColW - 16.0, 16.0), Qt::AlignLeft | Qt::AlignVCenter, tr("Prompts & Calls"));
-    painter->setPen(m_muted);
-    painter->drawText(QRectF(10.0, exY0 + 20.0, labelColW - 16.0, 14.0), Qt::AlignLeft | Qt::AlignVCenter, tr("Click to inspect"));
+    painter->drawText(QRectF(10.0, showExSub ? (exY0 + 4.0) : exY0, labelColW - 16.0, showExSub ? 16.0 : laneH),
+                      Qt::AlignLeft | Qt::AlignVCenter, tr("Prompts & Calls"));
+    if (showExSub) {
+        painter->setPen(m_muted);
+        painter->drawText(QRectF(10.0, exY0 + 20.0, labelColW - 16.0, 14.0),
+                          Qt::AlignLeft | Qt::AlignVCenter, tr("Click to inspect"));
+    }
 
     int exRow = 0;
     for (const QVariant &sv : spans) {

@@ -17,7 +17,8 @@ HEADERS += \
     src/tap_proxy.h \
     src/theme.h \
     src/timeline_canvas.h \
-    src/translator.h
+    src/translator.h \
+    src/usage_graph.h
 
 SOURCES += \
     src/main.cpp \
@@ -31,6 +32,7 @@ SOURCES += \
     src/tap_proxy.cpp \
     src/theme.cpp \
     src/timeline_canvas.cpp \
-    src/translator.cpp
+    src/translator.cpp \
+    src/usage_graph.cpp
 
 RESOURCES += src/resources.qrc

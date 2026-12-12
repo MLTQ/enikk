@@ -1,5 +1,6 @@
 #include "nvml_collector.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -204,6 +205,7 @@ struct NvmlCollector::Impl {
     FnGetProcUtil getProcUtil = nullptr;
 
     QHash<int, unsigned long long> lastUtilTimestamp;
+    QHash<int, qint64> lastUtilWallMs;
     QHash<int, QHash<qint64, NvmlProcessUtilSample>> cachedProcUtil;
 };
 
@@ -308,7 +310,10 @@ QVector<GpuSnapshot> NvmlCollector::sample() {
             gpu.powerLimitW = static_cast<double>(limitMw) / 1000.0;
 
         // Collect recent per-PID utilization samples before merging into process entries.
+        // NVML updates its internal buffer roughly once per second, while Enikk polls at
+        // 500ms; hold fresh readings for ~1.4s before decaying so steady loads never sawtooth.
         auto &procUtilMap = m_impl->cachedProcUtil[gpu.index];
+        const qint64 nowWallMs = QDateTime::currentMSecsSinceEpoch();
         if (m_impl->getProcUtil) {
             unsigned int sampleCount = 64;
             QVector<NvmlProcessUtilSample> samples(static_cast<int>(sampleCount));
@@ -318,6 +323,7 @@ QVector<GpuSnapshot> NvmlCollector::sample() {
                 samples.resize(static_cast<int>(sampleCount));
                 rc = m_impl->getProcUtil(dev, samples.data(), &sampleCount, since);
             }
+            bool gotFresh = false;
             if (rc == kNvmlSuccess) {
                 unsigned long long newest = since;
                 QHash<qint64, NvmlProcessUtilSample> fresh;
@@ -331,19 +337,20 @@ QVector<GpuSnapshot> NvmlCollector::sample() {
                 }
                 if (newest > since) {
                     m_impl->lastUtilTimestamp[gpu.index] = newest;
+                    m_impl->lastUtilWallMs[gpu.index] = nowWallMs;
                     procUtilMap = fresh;
-                } else {
-                    // Decay old samples if driver produced no new activity ticks.
+                    gotFresh = true;
+                }
+            }
+            if (!gotFresh) {
+                const qint64 staleMs = nowWallMs - m_impl->lastUtilWallMs.value(gpu.index, 0);
+                if (staleMs > 2600) {
+                    procUtilMap.clear();
+                } else if (staleMs > 1400) {
                     for (auto it = procUtilMap.begin(); it != procUtilMap.end(); ++it) {
                         it->smUtil = it->smUtil / 2;
                         it->memUtil = it->memUtil / 2;
                     }
-                }
-            } else {
-                // NVML returns NOT_FOUND when no process had non-zero activity since last tick.
-                for (auto it = procUtilMap.begin(); it != procUtilMap.end(); ++it) {
-                    it->smUtil = it->smUtil / 2;
-                    it->memUtil = it->memUtil / 2;
                 }
             }
         }

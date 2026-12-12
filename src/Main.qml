@@ -8,8 +8,8 @@ ApplicationWindow {
     id: win
     width: 1380
     height: 860
-    minimumWidth: 920
-    minimumHeight: 600
+    minimumWidth: 760
+    minimumHeight: 500
     visible: true
     title: "Enikk"
     color: theme.background
@@ -20,6 +20,7 @@ ApplicationWindow {
 
     property bool helpVisible: false
     property bool timelineVisible: true
+    property bool inspectorVisible: true
 
     Shortcut { sequence: "?"; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
     Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: Qt.quit() }
@@ -28,10 +29,11 @@ ApplicationWindow {
     Shortcut { sequence: "D"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: backend.setShowDesktop(!backend.showDesktop) }
     Shortcut { sequence: "S"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: backend.setShowSpawnEdges(!backend.showSpawnEdges) }
     Shortcut { sequence: "T"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: win.timelineVisible = !win.timelineVisible }
+    Shortcut { sequence: "I"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: win.inspectorVisible = !win.inspectorVisible }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: backend.setAgentsAtBottom(!backend.agentsAtBottom) }
     Shortcut { sequence: "F"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: topologyView.resetLayout() }
-    Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: backend.setInspectorTab(0) }
-    Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: backend.setInspectorTab(1) }
+    Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: { win.inspectorVisible = true; backend.setInspectorTab(0) } }
+    Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: { win.inspectorVisible = true; backend.setInspectorTab(1) } }
     Shortcut { sequence: "/"; context: Qt.ApplicationShortcut; onActivated: { searchField.forceActiveFocus(); searchField.selectAll() } }
     Shortcut {
         sequence: "Escape"
@@ -186,7 +188,7 @@ ApplicationWindow {
                     // Search filter.
                     TextField {
                         id: searchField
-                        Layout.preferredWidth: 190
+                        Layout.preferredWidth: Math.max(116, Math.min(190, Math.round(win.width * 0.14)))
                         Layout.preferredHeight: 32
                         placeholderText: qsTr("Filter models, PIDs… (/)")
                         font.pixelSize: 11
@@ -239,7 +241,7 @@ ApplicationWindow {
                         }
                     }
 
-                    // Toggle timeline & shortcuts sheet.
+                    // Toggle timeline, inspector & shortcuts sheet.
                     Rectangle {
                         implicitWidth: 28
                         implicitHeight: 28
@@ -249,6 +251,17 @@ ApplicationWindow {
                         border.color: win.timelineVisible ? theme.accent : theme.border
                         Text { anchors.centerIn: parent; text: "T"; color: win.timelineVisible ? theme.accent : theme.muted; font.pixelSize: 11; font.family: "monospace"; font.weight: Font.Bold }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.timelineVisible = !win.timelineVisible }
+                    }
+
+                    Rectangle {
+                        implicitWidth: 28
+                        implicitHeight: 28
+                        radius: Math.min(4, Math.max(0, theme.radius))
+                        color: win.inspectorVisible ? theme.surfaceRaised : theme.background
+                        border.width: 1
+                        border.color: win.inspectorVisible ? theme.accent : theme.border
+                        Text { anchors.centerIn: parent; text: "I"; color: win.inspectorVisible ? theme.accent : theme.muted; font.pixelSize: 11; font.family: "monospace"; font.weight: Font.Bold }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: win.inspectorVisible = !win.inspectorVisible }
                     }
 
                     Rectangle {
@@ -288,7 +301,7 @@ ApplicationWindow {
                     Rectangle {
                         visible: win.timelineVisible
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 168
+                        Layout.preferredHeight: Math.max(112, Math.min(164, Math.round(win.height * 0.18)))
                         color: theme.surface
 
                         Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; height: 1; color: theme.border }
@@ -389,7 +402,8 @@ ApplicationWindow {
 
                 // Right Inspector & Prompt/Response Drawer.
                 InspectorPanel {
-                    Layout.preferredWidth: 388
+                    visible: win.inspectorVisible
+                    Layout.preferredWidth: Math.max(280, Math.min(400, Math.round(win.width * 0.27)))
                     Layout.fillHeight: true
                 }
             }

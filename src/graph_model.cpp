@@ -7,7 +7,7 @@
 
 namespace {
 
-constexpr int kMaxSmHistory = 24;
+constexpr int kMaxHistorySamples = 60; // ~30s of live per-card usage history at 2 Hz
 
 QString inferStatusBadge(const NodeState &n) {
     if (!n.alive)
@@ -162,9 +162,18 @@ void GraphModel::updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, 
             }
         }
 
-        node.smHistory.append(node.smUtil);
-        if (node.smHistory.size() > kMaxSmHistory)
+        node.smHistory.append(qBound(0, node.smUtil, 100));
+        if (node.smHistory.size() > kMaxHistorySamples)
             node.smHistory.removeFirst();
+
+        node.memUtilHistory.append(qBound(0, node.gpuMemUtil, 100));
+        if (node.memUtilHistory.size() > kMaxHistorySamples)
+            node.memUtilHistory.removeFirst();
+
+        const int cpuClamped = qBound(0, static_cast<int>(std::lround(node.cpuPercent)), 100);
+        node.cpuHistory.append(cpuClamped);
+        if (node.cpuHistory.size() > kMaxHistorySamples)
+            node.cpuHistory.removeFirst();
     }
 
     // Prune ghost nodes past kNodeGhostMs.
@@ -578,8 +587,21 @@ void GraphModel::loadDemoScenario(qint64 nowMs) {
         n.firstSeenMs = nowMs - 600000;
         n.lastSeenMs = nowMs;
         n.startEpochMs = nowMs - 900000;
-        for (int i = 0; i < 20; ++i)
-            n.smHistory.append(qBound(0, sm + ((i * 7) % 19) - 9, 100));
+        n.gpuMemUtil = qBound(0, static_cast<int>(sm * 0.72), 100);
+        n.cpuPercent = (gpuIdx < 0) ? (14.0 + (pid % 17)) : (8.0 + sm * 0.25);
+        for (int i = 0; i < 48; ++i) {
+            const double phase = (i * 0.28) + (pid % 7);
+            const int smPt = (gpuIdx >= 0)
+                ? qBound(2, static_cast<int>(sm + std::sin(phase) * 16.0 + std::cos(phase * 2.1) * 7.0), 100)
+                : 0;
+            const int memPt = (gpuIdx >= 0)
+                ? qBound(2, static_cast<int>(n.gpuMemUtil + std::cos(phase * 0.85) * 11.0), 100)
+                : 0;
+            const int cpuPt = qBound(1, static_cast<int>(n.cpuPercent + std::sin(phase * 1.3) * 10.0), 100);
+            n.smHistory.append(smPt);
+            n.memUtilHistory.append(memPt);
+            n.cpuHistory.append(cpuPt);
+        }
         m_nodes.insert(n.id, n);
     };
 
@@ -899,6 +921,16 @@ QVariantMap GraphModel::nodeToVariant(const NodeState &n) const {
     for (int v : n.smHistory)
         smHist.append(v);
     m.insert(QStringLiteral("smHistory"), smHist);
+
+    QVariantList memHist;
+    for (int v : n.memUtilHistory)
+        memHist.append(v);
+    m.insert(QStringLiteral("memUtilHistory"), memHist);
+
+    QVariantList cpuHist;
+    for (int v : n.cpuHistory)
+        cpuHist.append(v);
+    m.insert(QStringLiteral("cpuHistory"), cpuHist);
 
     QVariantList subModels;
     for (const auto &sm : n.subModels) {

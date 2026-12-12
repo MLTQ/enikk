@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import Enikk 1.0
 
 Rectangle {
     id: card
@@ -23,12 +24,43 @@ Rectangle {
         default: return theme.muted
         }
     }
+    // Contrasting color for secondary Mem BW% dashed trace so curves stay distinct.
+    readonly property color secondaryGraphColor: (nodeData.role === "compute") ? theme.accent : theme.cyan
 
     readonly property string statusBadge: nodeData.statusBadge || "IDLE"
-    readonly property bool isHot: statusBadge === "GENERATING" || statusBadge === "TRAINING" || nodeData.activeTraffic
+    readonly property bool isHot: statusBadge === "GENERATING" || statusBadge === "TRAINING" || !!nodeData.activeTraffic
+    readonly property bool isGpuNode: (nodeData.gpuIndex !== undefined) && (nodeData.gpuIndex >= 0)
     readonly property bool isGpuScaled: vramShareRatio >= 0
-    readonly property bool isTight: isGpuScaled && height < 72
-    readonly property bool isSpacious: isGpuScaled && height >= 150
+
+    // Adaptive density tiers so cards fit any screen size with zero clipping or scrolling.
+    readonly property bool hasAnyModels: !!(nodeData.models && nodeData.models.length > 0)
+    readonly property bool hasAnySubModels: !!(nodeData.subModels && nodeData.subModels.length > 0)
+    readonly property bool isUltraCompact: height < 38
+    readonly property bool isCompactCard: !isUltraCompact && height < 72
+    readonly property bool isSpaciousGpu: isGpuNode && height >= ((hasAnyModels || hasAnySubModels) ? 142 : 114)
+    readonly property bool isMediumGpu: isGpuNode && !isUltraCompact && height >= 72 && !isSpaciousGpu
+    readonly property bool isTight: isUltraCompact || isCompactCard
+    readonly property bool isSpacious: isSpaciousGpu
+
+    readonly property var primarySeriesData: isGpuNode ? (nodeData.smHistory || []) : (nodeData.cpuHistory || [])
+    readonly property var secondarySeriesData: isGpuNode ? (nodeData.memUtilHistory || []) : []
+
+    readonly property int maxVisibleModels: {
+        if (isUltraCompact) return 0
+        if (!isGpuNode) {
+            if (height >= 64) return width >= 240 ? 2 : 1
+            return 0
+        }
+        if (isCompactCard) return 0
+        if (height >= 210) return width >= 300 ? 6 : 3
+        if (height >= 150) return width >= 300 ? 4 : 2
+        if (height >= 96) return width >= 280 ? 2 : 1
+        return 0
+    }
+    readonly property bool showModels: maxVisibleModels > 0 && hasAnyModels
+    readonly property bool showSubModels: height >= 112 && hasAnySubModels
+    readonly property bool showSubModelChips: height >= 186 && showSubModels
+    readonly property bool fillCardHeight: isMediumGpu || isSpaciousGpu
 
     width: 248
     implicitHeight: Math.max(contentCol.implicitHeight + 14, allocatedHeight)
@@ -43,7 +75,7 @@ Rectangle {
 
     HoverHandler { id: hoverHandler }
 
-    // Subtle VRAM tint fill on spacious GPU-scaled cards so memory footprint reads immediately.
+    // Subtle VRAM tint fill on GPU-scaled cards so memory footprint reads immediately.
     Rectangle {
         visible: card.isGpuScaled
         anchors.fill: parent
@@ -63,19 +95,111 @@ Rectangle {
         opacity: isHot || selected ? 1.0 : 0.72
     }
 
-    ColumnLayout {
-        id: contentCol
+    // Ultra-compact single-row layout when tightly packed on small screens (< 38px tall).
+    RowLayout {
+        id: ultraRow
+        visible: card.isUltraCompact
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.bottom: card.isSpacious ? parent.bottom : undefined
-        anchors.leftMargin: 12
-        anchors.rightMargin: 10
-        anchors.topMargin: card.isTight ? 6 : 8
-        anchors.bottomMargin: card.isTight ? 6 : 8
-        spacing: card.isTight ? 3 : 6
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.leftMargin: 9
+        anchors.rightMargin: 7
+        spacing: 5
 
-        // Row 1: Process title + inline metadata (when tight) + VRAM + status pill.
+        Rectangle {
+            width: 6
+            height: 6
+            radius: 3
+            color: isHot ? roleColor : theme.muted
+            opacity: isHot ? 1.0 : 0.55
+        }
+
+        Text {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: nodeData.name || nodeData.comm || ""
+            color: theme.foreground
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            elide: Text.ElideRight
+        }
+
+        Rectangle {
+            visible: card.width >= 158 && !!(nodeData.ports && nodeData.ports.length > 0)
+            implicitWidth: uPortTxt.implicitWidth + 6
+            implicitHeight: 14
+            radius: Math.min(3, Math.max(0, theme.radius))
+            color: theme.background
+            border.width: 1
+            border.color: theme.border
+            Text {
+                id: uPortTxt
+                anchors.centerIn: parent
+                text: (nodeData.ports && nodeData.ports.length > 0) ? (":" + nodeData.ports[0]) : ""
+                color: theme.cyan
+                font.pixelSize: 9
+                font.family: "monospace"
+            }
+        }
+
+        UsageGraph {
+            visible: card.isUltraCompact && card.width >= 175
+            Layout.preferredWidth: 42
+            Layout.preferredHeight: 14
+            detailed: false
+            primarySeries: card.primarySeriesData
+            secondarySeries: card.secondarySeriesData
+            primaryColor: card.roleColor
+            secondaryColor: card.secondaryGraphColor
+            gridColor: theme.border
+            mutedColor: theme.muted
+            foregroundColor: theme.foreground
+            backgroundColor: theme.background
+        }
+
+        Text {
+            visible: card.width >= 135 && (!!nodeData.vramText || !!nodeData.throughputText)
+            text: nodeData.vramText ? nodeData.vramText : (nodeData.throughputText || "")
+            color: nodeData.vramText ? theme.foreground : theme.accent
+            font.pixelSize: 10
+            font.weight: Font.Medium
+            font.family: "monospace"
+        }
+
+        Rectangle {
+            implicitWidth: uBadgeTxt.implicitWidth + 8
+            implicitHeight: 15
+            radius: Math.min(3, Math.max(0, theme.radius))
+            color: isHot ? Qt.rgba(roleColor.r, roleColor.g, roleColor.b, 0.22) : theme.background
+            border.width: 1
+            border.color: isHot ? roleColor : theme.border
+            Text {
+                id: uBadgeTxt
+                anchors.centerIn: parent
+                text: statusBadge
+                color: isHot ? roleColor : theme.muted
+                font.pixelSize: 8
+                font.weight: Font.Bold
+            }
+        }
+    }
+
+    // Standard / Medium / Spacious card layout (>= 38px tall).
+    ColumnLayout {
+        id: contentCol
+        visible: !card.isUltraCompact
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: (card.isCompactCard && !card.showModels && !card.showSubModels) ? undefined : parent.top
+        anchors.bottom: card.fillCardHeight ? parent.bottom : undefined
+        anchors.verticalCenter: (card.isCompactCard && !card.showModels && !card.showSubModels) ? parent.verticalCenter : undefined
+        anchors.leftMargin: card.isCompactCard ? 10 : 12
+        anchors.rightMargin: card.isCompactCard ? 8 : 10
+        anchors.topMargin: card.isCompactCard ? 5 : 8
+        anchors.bottomMargin: card.isCompactCard ? 5 : 8
+        spacing: card.isCompactCard ? 3 : 6
+
+        // Row 1: Process title + inline VRAM (when compact GPU) + status pill.
         RowLayout {
             Layout.fillWidth: true
             spacing: 6
@@ -90,15 +214,16 @@ Rectangle {
 
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: nodeData.name || nodeData.comm || ""
                 color: theme.foreground
-                font.pixelSize: card.isSpacious ? 15 : 13
+                font.pixelSize: card.isSpaciousGpu ? 15 : (card.isCompactCard ? 12 : 13)
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
 
             Text {
-                visible: card.isTight && !!nodeData.vramText
+                visible: card.isCompactCard && !!nodeData.vramText
                 text: nodeData.vramText || ""
                 color: theme.foreground
                 font.pixelSize: 11
@@ -108,7 +233,7 @@ Rectangle {
 
             Rectangle {
                 implicitWidth: badgeText.implicitWidth + 10
-                implicitHeight: 17
+                implicitHeight: card.isCompactCard ? 16 : 17
                 radius: Math.min(4, Math.max(0, theme.radius))
                 color: isHot ? Qt.rgba(roleColor.r, roleColor.g, roleColor.b, 0.22) : theme.background
                 border.width: 1
@@ -125,23 +250,23 @@ Rectangle {
             }
         }
 
-        // Row 2: PID, ports, VRAM share percentage, and VRAM text.
+        // Row 2: PID, ports, inline sparkline (on compact GPU or CPU/Agent cards), rate, and VRAM.
         RowLayout {
             Layout.fillWidth: true
-            spacing: 5
+            spacing: card.width < 205 ? 4 : 5
 
             Text {
-                text: "PID " + nodeData.pid
+                text: (card.width < 205 ? "#" : "PID ") + nodeData.pid
                 color: theme.muted
                 font.pixelSize: 10
                 font.family: "monospace"
             }
 
             Repeater {
-                model: (nodeData.ports || []).slice(0, card.width < 320 ? 2 : 4)
+                model: (nodeData.ports || []).slice(0, card.width < 220 ? 1 : (card.width < 320 ? 2 : 4))
                 delegate: Rectangle {
                     required property var modelData
-                    implicitWidth: portTxt.implicitWidth + 8
+                    implicitWidth: portTxt.implicitWidth + 7
                     implicitHeight: 15
                     radius: Math.min(3, Math.max(0, theme.radius))
                     color: theme.background
@@ -158,15 +283,59 @@ Rectangle {
                 }
             }
 
+            // Tight GPU cards show inline SM% readout + live sparkline right on Row 2.
             Text {
-                visible: card.isTight && nodeData.gpuIndex >= 0
+                visible: card.isCompactCard && card.isGpuNode
                 text: "SM " + (nodeData.smUtil || 0) + "%"
                 color: (nodeData.smUtil || 0) > 15 ? roleColor : theme.muted
                 font.pixelSize: 10
                 font.family: "monospace"
             }
 
-            Item { Layout.fillWidth: true }
+            UsageGraph {
+                visible: card.isCompactCard && card.isGpuNode && card.width >= 180
+                Layout.fillWidth: true
+                Layout.minimumWidth: 32
+                Layout.preferredHeight: 16
+                detailed: false
+                primarySeries: card.primarySeriesData
+                secondarySeries: card.secondarySeriesData
+                primaryColor: card.roleColor
+                secondaryColor: card.secondaryGraphColor
+                gridColor: theme.border
+                mutedColor: theme.muted
+                foregroundColor: theme.foreground
+                backgroundColor: theme.background
+            }
+
+            Item {
+                visible: !(card.isCompactCard && card.isGpuNode && card.width >= 180)
+                Layout.fillWidth: true
+            }
+
+            // CPU/Agent cards embed a live CPU% waveform sparkline in Row 2 without changing card height.
+            UsageGraph {
+                visible: !card.isGpuNode && !card.isUltraCompact && card.width >= 150
+                Layout.preferredWidth: card.width >= 240 ? 56 : 38
+                Layout.preferredHeight: 15
+                detailed: false
+                primarySeries: card.primarySeriesData
+                secondarySeries: []
+                primaryColor: card.roleColor
+                secondaryColor: card.secondaryGraphColor
+                gridColor: theme.border
+                mutedColor: theme.muted
+                foregroundColor: theme.foreground
+                backgroundColor: theme.background
+            }
+
+            Text {
+                visible: !card.isGpuNode && !nodeData.throughputText && (nodeData.cpuPercent || 0) >= 2 && card.width >= 205
+                text: Math.round(nodeData.cpuPercent || 0) + "%"
+                color: (nodeData.cpuPercent || 0) >= 20 ? roleColor : theme.muted
+                font.pixelSize: 10
+                font.family: "monospace"
+            }
 
             Text {
                 visible: !!nodeData.throughputText
@@ -187,27 +356,27 @@ Rectangle {
             }
 
             Text {
-                visible: !card.isTight && !!nodeData.vramText
+                visible: !card.isCompactCard && !!nodeData.vramText
                 text: nodeData.vramText || ""
                 color: theme.foreground
-                font.pixelSize: card.isSpacious ? 13 : 11
+                font.pixelSize: card.isSpaciousGpu ? 13 : (card.width < 205 ? 10 : 11)
                 font.weight: Font.DemiBold
                 font.family: "monospace"
             }
         }
 
-        // Row 3: Detected models (Flow wraps neatly across wide GPU bays, single column on narrow cards).
+        // Row 3: Detected models (capped so embedded usage charts always keep room).
         Flow {
             Layout.fillWidth: true
             spacing: 4
-            visible: !card.isTight && nodeData.models && nodeData.models.length > 0
+            visible: card.showModels
 
             Repeater {
-                model: (nodeData.models || []).slice(0, card.isSpacious ? 6 : 3)
+                model: (nodeData.models || []).slice(0, card.maxVisibleModels)
                 delegate: Rectangle {
                     required property var modelData
                     implicitWidth: Math.min(card.width - 28, modelLbl.implicitWidth + 14)
-                    implicitHeight: card.isSpacious ? 22 : 18
+                    implicitHeight: card.isSpaciousGpu ? 21 : 18
                     radius: Math.min(4, Math.max(0, theme.radius))
                     color: Qt.rgba(roleColor.r, roleColor.g, roleColor.b, 0.14)
                     border.width: 1
@@ -220,18 +389,37 @@ Rectangle {
                         anchors.rightMargin: 7
                         text: modelData
                         color: theme.foreground
-                        font.pixelSize: card.isSpacious ? 11 : 10
+                        font.pixelSize: card.isSpaciousGpu ? 11 : 10
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
                     }
                 }
             }
+
+            Rectangle {
+                readonly property int extraCount: Math.max(0, (nodeData.models || []).length - card.maxVisibleModels)
+                visible: extraCount > 0
+                implicitWidth: extraLbl.implicitWidth + 10
+                implicitHeight: card.isSpaciousGpu ? 21 : 18
+                radius: Math.min(4, Math.max(0, theme.radius))
+                color: theme.background
+                border.width: 1
+                border.color: theme.border
+                Text {
+                    id: extraLbl
+                    anchors.centerIn: parent
+                    text: "+" + parent.extraCount
+                    color: theme.muted
+                    font.pixelSize: 10
+                    font.family: "monospace"
+                }
+            }
         }
 
-        // Row 4: Sub-model status chips (expanded when spacious, summary when medium).
+        // Row 4: Sub-model status chips (expanded when tall, summary when medium).
         ColumnLayout {
             Layout.fillWidth: true
-            visible: !card.isTight && nodeData.subModels && nodeData.subModels.length > 0
+            visible: card.showSubModels
             spacing: 4
 
             RowLayout {
@@ -261,14 +449,14 @@ Rectangle {
 
             Flow {
                 Layout.fillWidth: true
-                visible: card.isSpacious
+                visible: card.showSubModelChips
                 spacing: 4
                 Repeater {
                     model: nodeData.subModels || []
                     delegate: Rectangle {
                         required property var modelData
                         implicitWidth: smChipRow.implicitWidth + 12
-                        implicitHeight: 20
+                        implicitHeight: 19
                         radius: Math.min(3, Math.max(0, theme.radius))
                         color: theme.background
                         border.width: 1
@@ -289,40 +477,66 @@ Rectangle {
             }
         }
 
-        // Push footer telemetry cleanly to the bottom on tall VRAM-scaled cards.
-        Item {
-            Layout.fillHeight: card.isSpacious
-            visible: card.isSpacious
-        }
-
-        // Row 5: Live SM% bar footer for GPU-resident nodes only (throughput lives on Row 2 so agent card heights never shift).
+        // Row 5a: Medium GPU cards (72–125px) embed a compact horizontal telemetry strip + sparkline.
         RowLayout {
             Layout.fillWidth: true
-            spacing: 6
-            visible: !card.isTight && nodeData.gpuIndex >= 0
+            Layout.fillHeight: card.isMediumGpu
+            Layout.minimumHeight: 20
+            spacing: 8
+            visible: card.isMediumGpu
 
-            Text {
-                text: "SM " + (nodeData.smUtil || 0) + "%"
-                color: (nodeData.smUtil || 0) > 15 ? roleColor : theme.muted
-                font.pixelSize: 10
-                font.family: "monospace"
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                height: card.isSpacious ? 6 : 5
-                radius: Math.min(2, Math.max(0, theme.radius))
-                color: theme.background
-
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    width: parent.width * Math.min(1.0, Math.max(0.0, (nodeData.smUtil || 0) / 100.0))
-                    radius: parent.radius
-                    color: roleColor
+            ColumnLayout {
+                spacing: 0
+                Text {
+                    text: "SM " + (nodeData.smUtil || 0) + "%"
+                    color: (nodeData.smUtil || 0) > 15 ? roleColor : theme.muted
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    font.family: "monospace"
+                }
+                Text {
+                    visible: card.height >= 88
+                    text: "MEM " + (nodeData.gpuMemUtil || 0) + "%"
+                    color: (nodeData.gpuMemUtil || 0) > 15 ? card.secondaryGraphColor : theme.muted
+                    font.pixelSize: 9
+                    font.family: "monospace"
                 }
             }
+
+            UsageGraph {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 18
+                detailed: false
+                primarySeries: card.primarySeriesData
+                secondarySeries: card.secondarySeriesData
+                primaryColor: card.roleColor
+                secondaryColor: card.secondaryGraphColor
+                gridColor: theme.border
+                mutedColor: theme.muted
+                foregroundColor: theme.foreground
+                backgroundColor: theme.background
+            }
+        }
+
+        // Row 5b: Spacious GPU cards (>= 126px) fill their body with a full live UsageGraph chart
+        // showing per-process SM% (solid gradient) + Mem BW% (dashed) + gridlines + peak readout.
+        UsageGraph {
+            visible: card.isSpaciousGpu
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 46
+            detailed: true
+            primarySeries: card.primarySeriesData
+            secondarySeries: card.secondarySeriesData
+            primaryLabel: "SM " + (nodeData.smUtil || 0) + "%"
+            secondaryLabel: "MEM " + (nodeData.gpuMemUtil || 0) + "%"
+            primaryColor: card.roleColor
+            secondaryColor: card.secondaryGraphColor
+            gridColor: theme.border
+            mutedColor: theme.muted
+            foregroundColor: theme.foreground
+            backgroundColor: theme.background
         }
     }
 

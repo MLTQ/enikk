@@ -44,6 +44,8 @@ struct NodeState {
     QString stageDetail;
     QVector<quint16> listeningPorts;
     QVector<int> smHistory;
+    QVector<int> memUtilHistory;
+    QVector<int> cpuHistory;
     double throughputBytesPerSec = 0.0;
     bool activeTraffic = false;
     bool alive = true;

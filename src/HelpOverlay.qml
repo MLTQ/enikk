@@ -57,6 +57,7 @@ Rectangle {
                     { k: "S", d: qsTr("Show / hide parent-child spawn edges") },
                     { k: "L", d: qsTr("Switch Agents bar between Left and Bottom") },
                     { k: "T", d: qsTr("Toggle bottom rolling timeline") },
+                    { k: "I", d: qsTr("Toggle right inspector & prompts panel") },
                     { k: "F", d: qsTr("Reset dragged node positions & zoom") },
                     { k: "/", d: qsTr("Focus process / model / prompt search") },
                     { k: "?", d: qsTr("Toggle this shortcut sheet") },

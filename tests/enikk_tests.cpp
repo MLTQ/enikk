@@ -273,6 +273,23 @@ private slots:
         QVERIFY(backend.edges().size() >= 4);
         QVERIFY(backend.exchanges().size() >= 3);
 
+        // Verify per-node live usage graph histories are populated for both GPU and CPU nodes.
+        bool sawGpuHistories = false;
+        bool sawCpuHistory = false;
+        for (const QVariant &nv : backend.nodes()) {
+            const QVariantMap nm = nv.toMap();
+            const int gpuIdx = nm.value(QStringLiteral("gpuIndex"), -1).toInt();
+            const QVariantList smH = nm.value(QStringLiteral("smHistory")).toList();
+            const QVariantList memH = nm.value(QStringLiteral("memUtilHistory")).toList();
+            const QVariantList cpuH = nm.value(QStringLiteral("cpuHistory")).toList();
+            if (gpuIdx >= 0 && smH.size() >= 20 && memH.size() >= 20)
+                sawGpuHistories = true;
+            if (gpuIdx < 0 && cpuH.size() >= 20)
+                sawCpuHistory = true;
+        }
+        QVERIFY(sawGpuHistories);
+        QVERIFY(sawCpuHistory);
+
         const QJsonDocument doc = QJsonDocument::fromJson(backend.snapshotJson());
         QVERIFY(doc.isObject());
         QVERIFY(doc.object().contains(QStringLiteral("gpus")));

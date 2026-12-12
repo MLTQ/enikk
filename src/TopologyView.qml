@@ -14,8 +14,6 @@ Item {
     function resetLayout() {
         customOffsets = ({})
         zoomLevel = 1.0
-        flick.contentX = 0
-        flick.contentY = 0
         recomputeLayout()
     }
 
@@ -27,25 +25,23 @@ Item {
         recomputeLayout()
     }
 
-    function estimateAgentCardHeight(n) {
-        // Keep agent card height completely invariant to transient rate/traffic spikes.
-        var h = 56
-        var mc = n.models ? Math.min(3, n.models.length) : 0
-        if (mc > 0) h += mc * 22 + 4
-        if (n.subModels && n.subModels.length > 0) h += 19
+    function desiredAgentCardHeight(n, cardW) {
+        // Stable desired height (invariant to transient traffic spikes).
+        var h = 54
+        var mc = n.models ? Math.min(2, n.models.length) : 0
+        if (mc > 0) h += (cardW >= 240 ? 22 : mc * 20) + 4
+        if (n.subModels && n.subModels.length > 0) h += 18
         return h
     }
 
-    function minGpuCardHeight(n, cardW) {
-        // Keep tiny VRAM slivers compact and readable on wide GPU bays without clipping SM%.
+    function desiredMinGpuCardHeight(n, cardW) {
         var hasModels = n.models && n.models.length > 0
         var hasSub = n.subModels && n.subModels.length > 0
         if (!hasModels && !hasSub)
-            return 54
-        if (cardW >= 320)
-            return hasSub ? 120 : 100
-        var mc = Math.min(3, (n.models || []).length)
-        return 82 + mc * 22 + (hasSub ? 20 : 0)
+            return 52
+        if (cardW >= 300)
+            return hasSub ? 112 : 92
+        return 76 + (hasSub ? 18 : 0)
     }
 
     function recomputeLayout() {
@@ -54,14 +50,17 @@ Item {
         var rawEdges = backend.edges || []
         var bottomMode = !!backend.agentsAtBottom
 
-        var pad = 16
-        var colGap = 48
-        var rowGap = 44
-        var cardGap = 10
-        var bayHeaderH = 68
-        var bayPad = 12
-        var availW = Math.max(760, flick.width)
-        var availH = Math.max(460, flick.height - 44) // Leave clean breathing room for bottom-left chips
+        var W = Math.max(320, viewport.width)
+        var H = Math.max(220, viewport.height)
+
+        var pad = W < 820 ? 10 : 14
+        var colGap = (gpus.length >= 3 && W < 1040) ? 14 : (W < 820 ? 20 : (W < 1200 ? 32 : 42))
+        var rowGap = H < 520 ? 20 : 32
+        var cardGap = H < 560 ? 6 : 8
+        var bayHeaderH = H < 520 ? 56 : 62
+        var bayPad = W < 820 ? 8 : 10
+        var innerW = Math.max(280, W - pad * 2)
+        var innerH = Math.max(190, H - pad * 2)
 
         var agents = []
         var gpuBuckets = {}
@@ -76,8 +75,7 @@ Item {
                 agents.push(n)
         }
 
-        // Completely stable ordering for Agents & Clients (no shuffling on transient socket bursts):
-        // Servers first, then agents, sorted alphabetically by name and PID.
+        // Completely stable ordering for Agents & Clients (zero shuffling on traffic ticks).
         agents.sort(function(a, b) {
             var ra = (a.role === "server") ? 0 : 1
             var rb = (b.role === "server") ? 0 : 1
@@ -87,14 +85,15 @@ Item {
             return (a.pid || 0) - (b.pid || 0)
         })
 
-        // Helper: partition width across GPU bays strictly proportional to each GPU's total VRAM.
+        // Partition available GPU width strictly proportional to each GPU's total VRAM,
+        // always summing to exact remainingW so the viewport never overflows horizontally.
         function computeGpuWidths(remainingW) {
             var widths = []
             if (gpus.length === 0) return widths
             var totalVramAll = 0
             for (var g0 = 0; g0 < gpus.length; ++g0)
                 totalVramAll += Math.max(1, gpus[g0].memTotalBytes || 1)
-            var minGpuW = Math.min(250, Math.floor(remainingW / gpus.length))
+            var minGpuW = Math.min(176, Math.floor(remainingW / gpus.length))
             var rawW = []
             var deficit = 0
             var surplus = 0
@@ -111,8 +110,8 @@ Item {
                 if (bw < minGpuW) bw = minGpuW
                 else if (deficit > 0 && surplus > 0) bw -= deficit * ((bw - minGpuW) / surplus)
                 var rounded = (g2 === gpus.length - 1) ? (remainingW - allocated) : Math.round(bw)
-                widths.push(rounded)
-                allocated += rounded
+                widths.push(Math.max(80, rounded))
+                allocated += widths[g2]
             }
             return widths
         }
@@ -122,22 +121,87 @@ Item {
         var rectById = {}
         var colById = {}
         var zoneById = {}
-        var totalContentW = availW
-        var totalContentH = availH
 
-        // Shared GPU bay builder.
+        // Fit a grid of agent cards cleanly inside an exact height budget with zero overflow.
+        function placeAgentsGrid(dockX, dockY, dockW, dockH, gridCols) {
+            var headerH = 34
+            var bodyH = Math.max(40, dockH - headerH - bayPad)
+            var rows = agents.length > 0 ? Math.ceil(agents.length / gridCols) : 0
+            var gapX = gridCols > 3 ? 6 : 8
+            var gapY = rows > 8 ? 4 : (rows > 5 ? 6 : 8)
+            var gridCardW = Math.max(96, Math.floor((dockW - bayPad * 2 - Math.max(0, gridCols - 1) * gapX) / gridCols))
+
+            var rowHeights = []
+            var sumRowH = 0
+            for (var r = 0; r < rows; ++r) {
+                var rh = 52
+                for (var c = 0; c < gridCols; ++c) {
+                    var idxA = r * gridCols + c
+                    if (idxA < agents.length)
+                        rh = Math.max(rh, desiredAgentCardHeight(agents[idxA], gridCardW))
+                }
+                rowHeights.push(rh)
+                sumRowH += rh
+            }
+
+            var availRowsH = Math.max(20, bodyH - Math.max(0, rows - 1) * gapY)
+            if (rows > 0 && sumRowH > availRowsH) {
+                // Compress row heights so every single card fits with 0px scroll.
+                // When tightly packed (< 56px/row), use uniform row heights for a crisp visual grid.
+                var minRowFloor = Math.min(24, Math.max(16, Math.floor(availRowsH / rows)))
+                var uniformMode = (availRowsH / rows) < 56
+                var scale = availRowsH / sumRowH
+                var used = 0
+                for (var r2 = 0; r2 < rows; ++r2) {
+                    var target = uniformMode ? Math.floor(availRowsH / rows) : Math.floor(rowHeights[r2] * scale)
+                    var scaled = (r2 === rows - 1)
+                        ? Math.max(minRowFloor, availRowsH - used)
+                        : Math.max(minRowFloor, target)
+                    rowHeights[r2] = scaled
+                    used += scaled
+                }
+            }
+
+            var curY = dockY + headerH
+            for (var r3 = 0; r3 < rows; ++r3) {
+                var rHeight = rowHeights[r3]
+                for (var c3 = 0; c3 < gridCols; ++c3) {
+                    var idx3 = r3 * gridCols + c3
+                    if (idx3 >= agents.length) break
+                    var an = agents[idx3]
+                    var aOff = customOffsets[an.id] || { x: 0, y: 0 }
+                    var ax = dockX + bayPad + c3 * (gridCardW + gapX) + aOff.x
+                    var ay = curY + aOff.y
+                    positionedNodes.push({ data: an, x: ax, y: ay, w: gridCardW, h: rHeight, vramShare: -1.0 })
+                    rectById[an.id] = { x: ax, y: ay, w: gridCardW, h: rHeight }
+                    colById[an.id] = c3
+                    zoneById[an.id] = "agents"
+                }
+                curY += rHeight + gapY
+            }
+
+            bays.push({
+                kind: "agents",
+                title: qsTr("Agents & Clients"),
+                subtitle: qsTr("%n processes", "", agents.length),
+                x: dockX,
+                y: dockY,
+                w: dockW,
+                h: dockH,
+                gpu: null,
+                freeBox: null
+            })
+        }
+
+        // Shared GPU bay builder — strictly bounded to targetH so bays never cause vertical scrolling.
         function placeGpuBays(startX, startY, gpuWidths, targetH, colOffset) {
             var curX = startX
-            var maxBayH = targetH
-            var gpuBayIndices = []
-
             for (var gi = 0; gi < gpus.length; ++gi) {
                 var gpu = gpus[gi]
                 var bayW = gpuWidths[gi]
-                var cardW = bayW - bayPad * 2
+                var cardW = Math.max(60, bayW - bayPad * 2)
                 var bucket = gpuBuckets[gpu.index] || []
 
-                // Stable ordering inside GPU bay: 64 MiB VRAM buckets descending, then PID ascending.
                 bucket.sort(function(a, b) {
                     var ba = Math.floor((a.vramBytes || 0) / (64 * 1024 * 1024))
                     var bb = Math.floor((b.vramBytes || 0) / (64 * 1024 * 1024))
@@ -145,10 +209,12 @@ Item {
                     return (a.pid || 0) - (b.pid || 0)
                 })
 
-                var usableH = Math.max(200, targetH - bayHeaderH - bayPad)
+                var usableH = Math.max(80, targetH - bayHeaderH - bayPad)
                 var gpuTotal = Math.max(1, gpu.memTotalBytes || 1)
-                var totalGaps = Math.max(0, bucket.length - 1) * cardGap
-                var poolH = Math.max(120, usableH - totalGaps)
+                var gGap = bucket.length > 5 ? 5 : cardGap
+                var totalGaps = Math.max(0, bucket.length - 1) * gGap
+                var availForCards = Math.max(40, usableH - totalGaps)
+                var hardMinCap = bucket.length > 0 ? Math.max(26, Math.floor(availForCards / bucket.length)) : 40
 
                 var heights = []
                 var minHeights = []
@@ -161,27 +227,37 @@ Item {
                     shares.push(share)
                     var quantBytes = Math.round(vBytes / (32 * 1024 * 1024)) * (32 * 1024 * 1024)
                     var layoutShare = Math.max(0, Math.min(1.0, quantBytes / gpuTotal))
-                    var minH = minGpuCardHeight(gn, cardW)
+                    var minH = Math.min(hardMinCap, desiredMinGpuCardHeight(gn, cardW))
                     minHeights.push(minH)
-                    var propH = Math.round(layoutShare * poolH)
+                    var propH = Math.round(layoutShare * availForCards)
                     var hVal = Math.max(minH, propH)
                     heights.push(hVal)
                     sumH += hVal
                 }
 
-                var availForCards = usableH - totalGaps
-                if (sumH > availForCards) {
+                // Guarantee cards fit strictly inside availForCards with zero vertical overflow.
+                if (sumH > availForCards && heights.length > 0) {
                     var slackTotal = 0
                     for (var s0 = 0; s0 < heights.length; ++s0)
                         slackTotal += Math.max(0, heights[s0] - minHeights[s0])
                     var over = sumH - availForCards
-                    if (slackTotal > 0) {
-                        var ratio = Math.min(1.0, over / slackTotal)
+                    if (slackTotal >= over && slackTotal > 0) {
+                        var ratio = over / slackTotal
                         sumH = 0
                         for (var s1 = 0; s1 < heights.length; ++s1) {
                             var slack = Math.max(0, heights[s1] - minHeights[s1])
                             heights[s1] = Math.round(heights[s1] - slack * ratio)
                             sumH += heights[s1]
+                        }
+                    } else {
+                        var minCardFloor = Math.min(24, Math.max(18, Math.floor(availForCards / heights.length)))
+                        var uniformScale = availForCards / sumH
+                        var usedG = 0
+                        for (var s2 = 0; s2 < heights.length; ++s2) {
+                            heights[s2] = (s2 === heights.length - 1)
+                                ? Math.max(minCardFloor, availForCards - usedG)
+                                : Math.max(minCardFloor, Math.floor(heights[s2] * uniformScale))
+                            usedG += heights[s2]
                         }
                     }
                 }
@@ -204,17 +280,14 @@ Item {
                     rectById[gn2.id] = { x: gx, y: gny, w: cardW, h: gh }
                     colById[gn2.id] = gi + colOffset
                     zoneById[gn2.id] = "gpu"
-                    gy += gh + cardGap
+                    gy += gh + gGap
                 }
 
-                var bayH = Math.max(targetH, gy - startY + bayPad)
-                maxBayH = Math.max(maxBayH, bayH)
-
-                var freeH = (startY + bayH - bayPad) - gy
+                var freeH = (startY + targetH - bayPad) - gy
                 var freeBytes = Math.max(0, (gpu.memTotalBytes || 0) - (gpu.memUsedBytes || 0))
                 var freeGiB = freeBytes / (1024 * 1024 * 1024)
                 var freePct = Math.max(0, Math.min(100, Math.round((freeBytes / gpuTotal) * 100)))
-                var freeBox = (freeH >= 28) ? {
+                var freeBox = (freeH >= 24) ? {
                     x: bayPad,
                     y: gy - startY,
                     w: cardW,
@@ -227,7 +300,6 @@ Item {
                 var shortName = (gpu.name || ("GPU " + gpu.index))
                     .replace("NVIDIA GeForce ", "")
                     .replace("NVIDIA ", "")
-                gpuBayIndices.push(bays.length)
                 bays.push({
                     kind: "gpu",
                     title: "GPU " + gpu.index + " · " + shortName,
@@ -236,130 +308,61 @@ Item {
                     x: curX,
                     y: startY,
                     w: bayW,
-                    h: bayH,
+                    h: targetH,
                     gpu: gpu,
                     freeBox: freeBox
                 })
                 curX += bayW + colGap
             }
-
-            for (var k = 0; k < gpuBayIndices.length; ++k) {
-                var idx = gpuBayIndices[k]
-                bays[idx].h = maxBayH
-                if (bays[idx].freeBox)
-                    bays[idx].freeBox.h = Math.max(28, (maxBayH - bayPad) - bays[idx].freeBox.y)
-            }
-            return { endX: curX - colGap, maxH: maxBayH }
         }
 
         if (!bottomMode && gpus.length > 0) {
-            // LEFT MODE: Agents sidebar on left, VRAM-scaled GPU bays filling remaining width.
-            var agentBayW = Math.max(248, Math.min(310, Math.floor(availW * 0.22)))
-            var agentCardW = agentBayW - bayPad * 2
-            var remainingW = Math.max(gpus.length * 250, availW - pad * 2 - agentBayW - gpus.length * colGap)
+            // LEFT MODE: Agents sidebar auto-switches to 2 columns when many agents exist
+            // so everything fits inside exact viewport height without scrolling.
+            var agentBodyBudget = Math.max(80, innerH - 34 - bayPad)
+            var agentCols = 1
+            if (agents.length > 0) {
+                var perCard1 = (agentBodyBudget - Math.max(0, agents.length - 1) * 5) / agents.length
+                if (perCard1 < 44 && innerW >= 720)
+                    agentCols = 2
+                var rows2 = Math.ceil(agents.length / 2)
+                var perCard2 = (agentBodyBudget - Math.max(0, rows2 - 1) * 5) / Math.max(1, rows2)
+                if (agentCols === 2 && perCard2 < 34 && innerW >= 1040)
+                    agentCols = 3
+            }
+
+            var agentFrac = agentCols === 1 ? 0.22 : (agentCols === 2 ? 0.30 : 0.36)
+            var agentMinW = agentCols === 1 ? 172 : (agentCols === 2 ? 280 : 370)
+            var agentMaxW = agentCols === 1 ? 290 : (agentCols === 2 ? 450 : 560)
+            var maxAgentW = Math.max(120, Math.min(Math.floor(innerW * 0.45), innerW - gpus.length * colGap - gpus.length * 120))
+            var agentBayW = Math.min(maxAgentW, Math.max(agentMinW, Math.min(agentMaxW, Math.floor(innerW * agentFrac))))
+            var remainingW = Math.max(gpus.length * 80, innerW - agentBayW - gpus.length * colGap)
             var gpuWidths = computeGpuWidths(remainingW)
 
-            var agentStackH = 44
-            for (var a0 = 0; a0 < agents.length; ++a0)
-                agentStackH += estimateAgentCardHeight(agents[a0]) + cardGap
-            var targetBayH = Math.max(availH - pad * 2, agentStackH + 14)
-
-            var agentBayX = pad
-            var agentY = pad + 44
-            for (var a = 0; a < agents.length; ++a) {
-                var an = agents[a]
-                var ah = estimateAgentCardHeight(an)
-                var aOff = customOffsets[an.id] || { x: 0, y: 0 }
-                var ax = agentBayX + bayPad + aOff.x
-                var ay = agentY + aOff.y
-                positionedNodes.push({ data: an, x: ax, y: ay, w: agentCardW, h: ah, vramShare: -1.0 })
-                rectById[an.id] = { x: ax, y: ay, w: agentCardW, h: ah }
-                colById[an.id] = 0
-                zoneById[an.id] = "agents"
-                agentY += ah + cardGap
-            }
-            var agentBayIndex = bays.length
-            bays.push({
-                kind: "agents",
-                title: qsTr("Agents & Clients"),
-                subtitle: qsTr("%n processes", "", agents.length),
-                x: agentBayX,
-                y: pad,
-                w: agentBayW,
-                h: targetBayH,
-                gpu: null,
-                freeBox: null
-            })
-
-            var gpuRes = placeGpuBays(agentBayX + agentBayW + colGap, pad, gpuWidths, targetBayH, 1)
-            bays[agentBayIndex].h = Math.max(targetBayH, gpuRes.maxH)
-            totalContentW = Math.max(flick.width, gpuRes.endX + pad)
-            totalContentH = Math.max(flick.height, bays[agentBayIndex].h + pad * 2)
+            placeAgentsGrid(pad, pad, agentBayW, innerH, agentCols)
+            placeGpuBays(pad + agentBayW + colGap, pad, gpuWidths, innerH, agentCols)
         } else {
-            // BOTTOM MODE: VRAM-scaled GPU bays span 100% width on top; Agents grid sits cleanly below.
-            var fullW = Math.max(720, availW - pad * 2)
-            var gpuRemainingW = Math.max(gpus.length * 250, fullW - Math.max(0, gpus.length - 1) * colGap)
+            // BOTTOM MODE (or 0-GPU host): GPUs own the top 100% width; Agents fit in compact rows below.
+            var fullW = innerW
+            var gpuRemainingW = Math.max(gpus.length * 80, fullW - Math.max(0, gpus.length - 1) * colGap)
             var gpuWidthsB = computeGpuWidths(gpuRemainingW)
-            var gridCols = Math.max(2, Math.floor((fullW - bayPad * 2 + cardGap) / (232 + cardGap)))
-            var gridCardW = Math.floor((fullW - bayPad * 2 - (gridCols - 1) * cardGap) / gridCols)
 
-            // Pre-measure compact multi-column rows for Agents so GPUs get every spare vertical pixel.
-            var rowHeights = []
+            var minGridCardW = fullW < 760 ? 148 : 196
+            var gridCols = Math.max(2, Math.floor((fullW - bayPad * 2 + 8) / (minGridCardW + 8)))
+            if (agents.length > gridCols * 2 && fullW >= 920)
+                gridCols = Math.max(gridCols, Math.floor((fullW - bayPad * 2 + 6) / (164 + 6)))
+
             var rowCount = agents.length > 0 ? Math.ceil(agents.length / gridCols) : 0
-            for (var r = 0; r < rowCount; ++r) {
-                var rh = 56
-                for (var c = 0; c < gridCols; ++c) {
-                    var idxA = r * gridCols + c
-                    if (idxA < agents.length)
-                        rh = Math.max(rh, estimateAgentCardHeight(agents[idxA]))
-                }
-                rowHeights.push(rh)
-            }
-            var agentDockH = 44 + bayPad
-            for (var r2 = 0; r2 < rowHeights.length; ++r2)
-                agentDockH += rowHeights[r2] + (r2 < rowHeights.length - 1 ? cardGap : 0)
-            agentDockH = Math.max(96, agentDockH)
+            var desiredDockH = 34 + bayPad + rowCount * 58 + Math.max(0, rowCount - 1) * 6
+            var maxDockH = gpus.length > 0 ? Math.max(92, Math.floor(innerH * 0.34)) : innerH
+            var actualDockH = gpus.length > 0 ? Math.max(76, Math.min(desiredDockH, maxDockH)) : innerH
 
-            var gpuTargetH = gpus.length > 0 ? Math.max(300, availH - pad * 2 - rowGap - agentDockH) : 0
-            var gpuResB = gpus.length > 0 ? placeGpuBays(pad, pad, gpuWidthsB, gpuTargetH, 0) : { endX: pad + fullW, maxH: 0 }
+            var gpuTargetH = gpus.length > 0 ? Math.max(140, innerH - rowGap - actualDockH) : 0
+            if (gpus.length > 0)
+                placeGpuBays(pad, pad, gpuWidthsB, gpuTargetH, 0)
 
-            var dockY = gpus.length > 0 ? (pad + gpuResB.maxH + rowGap) : pad
-            var dockW = Math.max(fullW, gpuResB.endX - pad)
-            gridCols = Math.max(2, Math.floor((dockW - bayPad * 2 + cardGap) / (232 + cardGap)))
-            gridCardW = Math.floor((dockW - bayPad * 2 - (gridCols - 1) * cardGap) / gridCols)
-
-            var curY = dockY + 42
-            for (var r3 = 0; r3 < rowCount; ++r3) {
-                var rHeight = rowHeights[r3]
-                for (var c3 = 0; c3 < gridCols; ++c3) {
-                    var idx3 = r3 * gridCols + c3
-                    if (idx3 >= agents.length) break
-                    var an3 = agents[idx3]
-                    var aOff3 = customOffsets[an3.id] || { x: 0, y: 0 }
-                    var ax3 = pad + bayPad + c3 * (gridCardW + cardGap) + aOff3.x
-                    var ay3 = curY + aOff3.y
-                    positionedNodes.push({ data: an3, x: ax3, y: ay3, w: gridCardW, h: rHeight, vramShare: -1.0 })
-                    rectById[an3.id] = { x: ax3, y: ay3, w: gridCardW, h: rHeight }
-                    colById[an3.id] = c3
-                    zoneById[an3.id] = "agents"
-                }
-                curY += rHeight + cardGap
-            }
-
-            bays.push({
-                kind: "agents",
-                title: qsTr("Agents & Clients"),
-                subtitle: qsTr("%n processes", "", agents.length),
-                x: pad,
-                y: dockY,
-                w: dockW,
-                h: Math.max(96, (curY - dockY) + bayPad - (rowCount > 0 ? cardGap : 0)),
-                gpu: null,
-                freeBox: null
-            })
-
-            totalContentW = Math.max(flick.width, pad + dockW + pad)
-            totalContentH = Math.max(flick.height, dockY + bays[bays.length - 1].h + pad)
+            var dockY = gpus.length > 0 ? (pad + gpuTargetH + rowGap) : pad
+            placeAgentsGrid(pad, dockY, fullW, actualDockH, gridCols)
         }
 
         // Enrich edges with bounding boxes, logical column indices, and zone metadata.
@@ -391,8 +394,8 @@ Item {
             bays: bays,
             nodes: positionedNodes,
             edges: positionedEdges,
-            contentWidth: totalContentW,
-            contentHeight: totalContentH
+            contentWidth: W,
+            contentHeight: H
         }
     }
 
@@ -412,24 +415,26 @@ Item {
         color: theme.background
     }
 
-    Flickable {
-        id: flick
+    ColumnLayout {
         anchors.fill: parent
-        clip: true
-        bottomMargin: 44
-        contentWidth: root.computedLayout.contentWidth * root.zoomLevel
-        contentHeight: root.computedLayout.contentHeight * root.zoomLevel
-        boundsBehavior: Flickable.StopAtBounds
+        spacing: 0
 
-        onWidthChanged: root.recomputeLayout()
-        onHeightChanged: root.recomputeLayout()
-
+        // Zero-scroll adaptive viewport: always fits 100% of bays and cards inside available space.
         Item {
-            id: stage
-            width: root.computedLayout.contentWidth
-            height: root.computedLayout.contentHeight
-            scale: root.zoomLevel
-            transformOrigin: Item.TopLeft
+            id: viewport
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+
+            onWidthChanged: root.recomputeLayout()
+            onHeightChanged: root.recomputeLayout()
+
+            Item {
+                id: stage
+                width: viewport.width
+                height: viewport.height
+                scale: root.zoomLevel
+                transformOrigin: Item.TopLeft
 
             // Subtle dot grid backdrop.
             Canvas {
@@ -499,8 +504,10 @@ Item {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.margins: 12
-                        spacing: 6
+                        anchors.leftMargin: parent.width < 220 ? 8 : 11
+                        anchors.rightMargin: parent.width < 220 ? 8 : 11
+                        anchors.topMargin: viewport.height < 520 ? 7 : 10
+                        spacing: 4
 
                         RowLayout {
                             Layout.fillWidth: true
@@ -508,6 +515,7 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: modelData.title
                                 color: theme.foreground
                                 font.pixelSize: 12
@@ -532,7 +540,7 @@ Item {
                             RowLayout {
                                 id: gpuMetaRow
                                 Layout.fillWidth: true
-                                spacing: 10
+                                spacing: parent.width < 220 ? 6 : 10
                                 readonly property var g: modelData.gpu || ({})
                                 Text {
                                     text: "SM " + (gpuMetaRow.g.gpuUtil || 0) + "%"
@@ -547,7 +555,7 @@ Item {
                                     font.family: "monospace"
                                 }
                                 Text {
-                                    visible: (gpuMetaRow.g.powerW || 0) > 0
+                                    visible: (gpuMetaRow.g.powerW || 0) > 0 && gpuMetaRow.width >= 185
                                     text: Math.round(gpuMetaRow.g.powerW || 0) + "W"
                                     color: theme.muted
                                     font.pixelSize: 10
@@ -555,7 +563,7 @@ Item {
                                 }
                                 Item { Layout.fillWidth: true }
                                 Text {
-                                    text: Math.round((gpuMetaRow.g.vramRatio || 0) * 100) + "% VRAM"
+                                    text: Math.round((gpuMetaRow.g.vramRatio || 0) * 100) + (gpuMetaRow.width < 175 ? "%" : "% VRAM")
                                     color: theme.muted
                                     font.pixelSize: 10
                                     font.family: "monospace"
@@ -606,6 +614,9 @@ Item {
 
                         Text {
                             anchors.centerIn: parent
+                            width: Math.max(0, parent.width - 12)
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
                             text: modelData.freeBox ? modelData.freeBox.text : ""
                             color: theme.muted
                             opacity: 0.72
@@ -657,76 +668,94 @@ Item {
                 }
             }
         }
-    }
+        } // end viewport
 
-    // Floating bottom-left status/helper chips: desktop GPU bucket + NVML notice + Fit button.
-    RowLayout {
-        anchors.left: parent.left
-        anchors.bottom: parent.bottom
-        anchors.margins: 12
-        spacing: 8
-        z: 20
-
+        // Slim docked footer strip so desktop GPU toggle and Reset Layout never overlap cards.
         Rectangle {
-            visible: !backend.nvmlAvailable
-            implicitWidth: nvmlWarn.implicitWidth + 16
-            implicitHeight: 26
-            radius: Math.min(4, Math.max(0, theme.radius))
-            color: theme.surfaceRaised
-            border.width: 1
-            border.color: theme.yellow
-            Text {
-                id: nvmlWarn
-                anchors.centerIn: parent
-                text: backend.nvmlStatus
-                color: theme.yellow
-                font.pixelSize: 11
-            }
-        }
+            Layout.fillWidth: true
+            height: 32
+            color: theme.background
 
-        Rectangle {
-            visible: backend.desktopNodes.length > 0
-            implicitWidth: deskLbl.implicitWidth + 16
-            implicitHeight: 26
-            radius: Math.min(4, Math.max(0, theme.radius))
-            color: backend.showDesktop ? Qt.rgba(Qt.color(theme.accent).r, Qt.color(theme.accent).g, Qt.color(theme.accent).b, 0.2) : theme.surface
-            border.width: 1
-            border.color: backend.showDesktop ? theme.accent : theme.border
+            Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; height: 1; color: theme.border; opacity: 0.45 }
 
-            Text {
-                id: deskLbl
-                anchors.centerIn: parent
-                text: backend.showDesktop
-                    ? qsTr("Hide desktop GPUs (%1)").arg(backend.desktopNodes.length)
-                    : qsTr("Desktop GPUs hidden (%1)").arg(backend.desktopNodes.length)
-                color: backend.showDesktop ? theme.accent : theme.muted
-                font.pixelSize: 11
-            }
-            MouseArea {
+            RowLayout {
                 anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: backend.setShowDesktop(!backend.showDesktop)
-            }
-        }
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 8
 
-        Rectangle {
-            implicitWidth: fitLbl.implicitWidth + 14
-            implicitHeight: 26
-            radius: Math.min(4, Math.max(0, theme.radius))
-            color: theme.surface
-            border.width: 1
-            border.color: theme.border
-            Text {
-                id: fitLbl
-                anchors.centerIn: parent
-                text: qsTr("Reset Layout (F)")
-                color: theme.muted
-                font.pixelSize: 11
-            }
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.resetLayout()
+                Rectangle {
+                    visible: !backend.nvmlAvailable
+                    implicitWidth: nvmlWarn.implicitWidth + 14
+                    implicitHeight: 22
+                    radius: Math.min(4, Math.max(0, theme.radius))
+                    color: theme.surfaceRaised
+                    border.width: 1
+                    border.color: theme.yellow
+                    Text {
+                        id: nvmlWarn
+                        anchors.centerIn: parent
+                        text: backend.nvmlStatus
+                        color: theme.yellow
+                        font.pixelSize: 10
+                    }
+                }
+
+                Rectangle {
+                    visible: backend.desktopNodes.length > 0
+                    implicitWidth: deskLbl.implicitWidth + 14
+                    implicitHeight: 22
+                    radius: Math.min(4, Math.max(0, theme.radius))
+                    color: backend.showDesktop ? Qt.rgba(Qt.color(theme.accent).r, Qt.color(theme.accent).g, Qt.color(theme.accent).b, 0.2) : theme.surface
+                    border.width: 1
+                    border.color: backend.showDesktop ? theme.accent : theme.border
+
+                    Text {
+                        id: deskLbl
+                        anchors.centerIn: parent
+                        text: backend.showDesktop
+                            ? qsTr("Hide desktop GPUs (%1)").arg(backend.desktopNodes.length)
+                            : qsTr("Desktop GPUs hidden (%1)").arg(backend.desktopNodes.length)
+                        color: backend.showDesktop ? theme.accent : theme.muted
+                        font.pixelSize: 10
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: backend.setShowDesktop(!backend.showDesktop)
+                    }
+                }
+
+                Rectangle {
+                    implicitWidth: fitLbl.implicitWidth + 12
+                    implicitHeight: 22
+                    radius: Math.min(4, Math.max(0, theme.radius))
+                    color: theme.surface
+                    border.width: 1
+                    border.color: theme.border
+                    Text {
+                        id: fitLbl
+                        anchors.centerIn: parent
+                        text: qsTr("Reset Layout (F)")
+                        color: theme.muted
+                        font.pixelSize: 10
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.resetLayout()
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Text {
+                    text: qsTr("SM% (solid) · Mem BW% (dashed)")
+                    color: theme.muted
+                    opacity: 0.72
+                    font.pixelSize: 10
+                    font.family: "monospace"
+                }
             }
         }
     }

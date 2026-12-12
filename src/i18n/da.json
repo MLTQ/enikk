@@ -86,6 +86,8 @@
   "Show / hide desktop & browser GPU processes": "Vis / skjul skrivebords- og browser-GPU-processer",
   "Show / hide parent-child spawn edges": "Vis / skjul forælder-barn-pile",
   "Toggle bottom rolling timeline": "Vis / skjul aktivitetstidslinje",
+  "Toggle right inspector & prompts panel": "Vis / skjul inspektør- og promptpanel",
+  "SM% (solid) · Mem BW% (dashed)": "SM% (fast) · Hukommelsesbåndbredde (stiplet)",
   "Reset dragged node positions & zoom": "Nulstil layout og zoom",
   "Focus process / model / prompt search": "Fokusér søgefeltet",
   "Toggle this shortcut sheet": "Vis / skjul genvejsoversigt",
