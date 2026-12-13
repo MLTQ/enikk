@@ -1,8 +1,15 @@
 # Enikk
 
-![Enikk multi-GPU ML topology, rolling timeline, and prompt/response inspector](docs/screenshot.png)
+![Enikk monitoring a live dual-GPU training and multi-agent workload](docs/live-screenshot.jpg)
 
 Enikk is a native C++ / Qt Quick desktop app for Omarchy that visualizes your live local ML stack across multiple GPUs: what models are loaded on which GPU, which agents, pipelines, and training jobs are talking to which model servers, what happened over the last 30 minutes, and the actual prompts, reasoning, and streaming responses flowing between them.
+
+<details>
+<summary>Demo mode preview (synthetic multi-model stack + inspector)</summary>
+
+![Enikk multi-GPU ML topology, rolling timeline, and prompt/response inspector](docs/screenshot.png)
+
+</details>
 
 ## Features
 
