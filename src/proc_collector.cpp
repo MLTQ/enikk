@@ -256,9 +256,9 @@ QString cleanModelBasename(const QString &rawPath) {
     QString base = fi.fileName();
     if (base.isEmpty())
         return {};
-    // Strip generic shard filenames like model-00001-of-00004.safetensors to their parent directory name.
+    // Strip generic shard/layer filenames (e.g. model-00001-of-00004.safetensors, layer_00.bin, embed.bin) to their parent model directory name.
     static const QRegularExpression shardRe(
-        QStringLiteral(R"(^(model|pytorch_model|diffusion_pytorch_model|consolidated|adapter_model)([.-]\d+.*)?\.(safetensors|bin|pt|pth)$)"),
+        QStringLiteral(R"(^(model|pytorch_model|diffusion_pytorch_model|consolidated|adapter_model|weights|shard|layer|embed|lm_head|hot_.*_experts)([._-].*)?\.(safetensors|bin|pt|pth)$)"),
         QRegularExpression::CaseInsensitiveOption);
     if (shardRe.match(base).hasMatch()) {
         const QString parent = fi.dir().dirName();

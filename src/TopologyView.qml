@@ -69,10 +69,39 @@ Item {
 
         for (var i = 0; i < nodes.length; ++i) {
             var n = nodes[i]
-            if (n.gpuIndex >= 0 && gpuBuckets[n.gpuIndex] !== undefined)
-                gpuBuckets[n.gpuIndex].push(n)
-            else
+            var allocs = n.gpuAllocations || []
+            var validAllocs = []
+            for (var a = 0; a < allocs.length; ++a) {
+                if (gpuBuckets[allocs[a].gpuIndex] !== undefined)
+                    validAllocs.push(allocs[a])
+            }
+            if (validAllocs.length > 0) {
+                for (var va = 0; va < validAllocs.length; ++va) {
+                    var al = validAllocs[va]
+                    var sliceNode = Object.assign({}, n, {
+                        cardKey: n.id + "@gpu" + al.gpuIndex,
+                        gpuIndex: al.gpuIndex,
+                        vramBytes: al.vramBytes,
+                        vramText: al.vramText || "",
+                        smUtil: al.smUtil || 0,
+                        gpuMemUtil: al.gpuMemUtil || 0,
+                        smHistory: (al.smHistory && al.smHistory.length > 0) ? al.smHistory : (n.smHistory || []),
+                        memUtilHistory: (al.memUtilHistory && al.memUtilHistory.length > 0) ? al.memUtilHistory : (n.memUtilHistory || []),
+                        statusBadge: al.statusBadge || n.statusBadge || "IDLE",
+                        multiGpuCount: validAllocs.length,
+                        isPrimaryGpuSlice: (al.gpuIndex === n.gpuIndex)
+                    })
+                    gpuBuckets[al.gpuIndex].push(sliceNode)
+                }
+            } else if (n.gpuIndex >= 0 && gpuBuckets[n.gpuIndex] !== undefined) {
+                gpuBuckets[n.gpuIndex].push(Object.assign({}, n, {
+                    cardKey: n.id + "@gpu" + n.gpuIndex,
+                    multiGpuCount: 1,
+                    isPrimaryGpuSlice: true
+                }))
+            } else {
                 agents.push(n)
+            }
         }
 
         // Completely stable ordering for Agents & Clients (zero shuffling on traffic ticks).
@@ -121,6 +150,7 @@ Item {
         var rectById = {}
         var colById = {}
         var zoneById = {}
+        var gpuSlicesByNodeId = {}
 
         // Fit a grid of agent cards cleanly inside an exact height budget with zero overflow.
         function placeAgentsGrid(dockX, dockY, dockW, dockH, gridCols) {
@@ -266,9 +296,10 @@ Item {
                 for (var bi2 = 0; bi2 < bucket.length; ++bi2) {
                     var gn2 = bucket[bi2]
                     var gh = heights[bi2]
-                    var gOff = customOffsets[gn2.id] || { x: 0, y: 0 }
+                    var gOff = customOffsets[gn2.cardKey || gn2.id] || { x: 0, y: 0 }
                     var gx = curX + bayPad + gOff.x
                     var gny = gy + gOff.y
+                    var gRect = { x: gx, y: gny, w: cardW, h: gh }
                     positionedNodes.push({
                         data: gn2,
                         x: gx,
@@ -277,9 +308,20 @@ Item {
                         h: gh,
                         vramShare: shares[bi2]
                     })
-                    rectById[gn2.id] = { x: gx, y: gny, w: cardW, h: gh }
-                    colById[gn2.id] = gi + colOffset
-                    zoneById[gn2.id] = "gpu"
+                    if (!gpuSlicesByNodeId[gn2.id])
+                        gpuSlicesByNodeId[gn2.id] = []
+                    gpuSlicesByNodeId[gn2.id].push({
+                        gpuIndex: gpu.index,
+                        col: gi + colOffset,
+                        rect: gRect,
+                        pid: gn2.pid || 0,
+                        active: !!gn2.activeTraffic || (gn2.smUtil || 0) >= 15
+                    })
+                    if (gn2.isPrimaryGpuSlice || !rectById[gn2.id]) {
+                        rectById[gn2.id] = gRect
+                        colById[gn2.id] = gi + colOffset
+                        zoneById[gn2.id] = "gpu"
+                    }
                     gy += gh + gGap
                 }
 
@@ -390,6 +432,36 @@ Item {
             })
         }
 
+        // Link multi-GPU shards of the same process with a clean dashed split bridge.
+        var sliceKeys = Object.keys(gpuSlicesByNodeId)
+        for (var sk = 0; sk < sliceKeys.length; ++sk) {
+            var sNid = sliceKeys[sk]
+            var sList = gpuSlicesByNodeId[sNid]
+            if (!sList || sList.length < 2) continue
+            sList.sort(function(a, b) { return a.gpuIndex - b.gpuIndex })
+            for (var si = 0; si < sList.length - 1; ++si) {
+                var sA = sList[si]
+                var sB = sList[si + 1]
+                var splitActive = sA.active || sB.active
+                positionedEdges.push({
+                    id: "split:" + sNid + ":" + sA.gpuIndex + "-" + sB.gpuIndex,
+                    srcNodeId: sNid,
+                    dstNodeId: sNid,
+                    srcCol: sA.col,
+                    dstCol: sB.col,
+                    srcZone: "gpu",
+                    dstZone: "gpu",
+                    agentsAtBottom: bottomMode,
+                    kind: "split",
+                    label: qsTr("split · PID %1").arg(sA.pid),
+                    activeNow: splitActive,
+                    intensity: splitActive ? 0.85 : 0.6,
+                    srcX: sA.rect.x, srcY: sA.rect.y, srcW: sA.rect.w, srcH: sA.rect.h,
+                    dstX: sB.rect.x, dstY: sB.rect.y, dstW: sB.rect.w, dstH: sB.rect.h
+                })
+            }
+        }
+
         computedLayout = {
             bays: bays,
             nodes: positionedNodes,
@@ -469,10 +541,15 @@ Item {
                 onExited: edgeCanvas.hoveredEdgeId = ""
                 onClicked: (mouse) => {
                     var hit = edgeCanvas.hitTest(mouse.x, mouse.y)
-                    if (hit !== "")
+                    if (hit.indexOf("split:") === 0) {
+                        var parts = hit.split(":")
+                        if (parts.length >= 3)
+                            backend.selectNode(parts[1] + ":" + parts[2])
+                    } else if (hit !== "") {
                         backend.selectEdge(hit)
-                    else
+                    } else {
                         backend.clearSelection()
+                    }
                 }
                 onWheel: (wheel) => {
                     if (wheel.modifiers & Qt.ControlModifier) {
@@ -664,7 +741,7 @@ Item {
                     nodeData: modelData.data
                     selected: backend.selectedNodeId === modelData.data.id
                     onClicked: (nid) => backend.selectNode(nid)
-                    onDragDelta: (nid, dx, dy) => root.nudgeNode(nid, dx, dy)
+                    onDragDelta: (nid, dx, dy) => root.nudgeNode(modelData.data.cardKey || nid, dx, dy)
                 }
             }
         }

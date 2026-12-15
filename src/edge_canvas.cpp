@@ -195,12 +195,15 @@ void EdgeCanvas::paint(QPainter *painter) {
 
     for (const auto &ce : m_computed) {
         const bool isSpawn = (ce.kind == QLatin1String("spawn"));
+        const bool isSplit = (ce.kind == QLatin1String("split"));
         const bool isSelected = (ce.id == m_selectedEdgeId);
         const bool isHovered = (ce.id == m_hoveredEdgeId);
 
         QColor base = m_cyan;
         if (isSpawn)
             base = m_muted;
+        else if (isSplit)
+            base = m_cyan;
         else if (ce.kind == QLatin1String("http"))
             base = m_accent;
         else if (ce.kind == QLatin1String("unix"))
@@ -208,13 +211,13 @@ void EdgeCanvas::paint(QPainter *painter) {
 
         const qreal alpha = isSelected || isHovered
             ? 0.98
-            : (isSpawn ? 0.38 : qBound(0.22, 0.25 + ce.intensity * 0.72, 0.96));
+            : (isSpawn ? 0.38 : (isSplit ? 0.68 : qBound(0.22, 0.25 + ce.intensity * 0.72, 0.96)));
 
         // Soft outer glow for active or selected edges.
         if (ce.activeNow || isSelected || isHovered) {
             QColor glow = base;
-            glow.setAlphaF(isSelected ? 0.32 : 0.22);
-            QPen glowPen(glow, isSelected ? 7.5 : 5.5, Qt::SolidLine, Qt::RoundCap);
+            glow.setAlphaF(isSelected ? 0.32 : (isSplit ? 0.16 : 0.22));
+            QPen glowPen(glow, isSelected ? 7.5 : (isSplit ? 4.5 : 5.5), Qt::SolidLine, Qt::RoundCap);
             painter->setPen(glowPen);
             painter->setBrush(Qt::NoBrush);
             painter->drawPath(ce.path);
@@ -223,32 +226,41 @@ void EdgeCanvas::paint(QPainter *painter) {
         // Main stroke.
         QColor stroke = base;
         stroke.setAlphaF(alpha);
-        QPen pen(stroke, isSelected ? 2.6 : (ce.activeNow ? 2.2 : (isSpawn ? 1.2 : 1.5)),
-                 isSpawn ? Qt::DashLine : Qt::SolidLine, Qt::RoundCap);
+        QPen pen(stroke, isSelected ? 2.6 : (isSplit ? 1.8 : (ce.activeNow ? 2.2 : (isSpawn ? 1.2 : 1.5))),
+                 (isSpawn || isSplit) ? Qt::DashLine : Qt::SolidLine, Qt::RoundCap);
         if (isSpawn)
             pen.setDashPattern({4.0, 5.0});
+        else if (isSplit)
+            pen.setDashPattern({6.0, 4.0});
         painter->setPen(pen);
         painter->setBrush(Qt::NoBrush);
         painter->drawPath(ce.path);
 
-        // Directional arrowhead.
-        const qreal tLen = std::hypot(ce.endTangent.x(), ce.endTangent.y());
-        if (tLen > 0.001) {
-            const QPointF dir(ce.endTangent.x() / tLen, ce.endTangent.y() / tLen);
-            const QPointF norm(-dir.y(), dir.x());
-            const qreal headLen = isSpawn ? 6.5 : 8.5;
-            const qreal headHalfW = isSpawn ? 3.5 : 4.5;
-            QPolygonF arrow;
-            arrow << ce.endPoint
-                  << (ce.endPoint - dir * headLen + norm * headHalfW)
-                  << (ce.endPoint - dir * headLen - norm * headHalfW);
+        // Directional arrowhead (or twin anchor dots for bidirectional multi-GPU split bridges).
+        if (isSplit) {
             painter->setPen(Qt::NoPen);
             painter->setBrush(stroke);
-            painter->drawPolygon(arrow);
+            painter->drawEllipse(ce.path.pointAtPercent(0.0), 3.4, 3.4);
+            painter->drawEllipse(ce.endPoint, 3.4, 3.4);
+        } else {
+            const qreal tLen = std::hypot(ce.endTangent.x(), ce.endTangent.y());
+            if (tLen > 0.001) {
+                const QPointF dir(ce.endTangent.x() / tLen, ce.endTangent.y() / tLen);
+                const QPointF norm(-dir.y(), dir.x());
+                const qreal headLen = isSpawn ? 6.5 : 8.5;
+                const qreal headHalfW = isSpawn ? 3.5 : 4.5;
+                QPolygonF arrow;
+                arrow << ce.endPoint
+                      << (ce.endPoint - dir * headLen + norm * headHalfW)
+                      << (ce.endPoint - dir * headLen - norm * headHalfW);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(stroke);
+                painter->drawPolygon(arrow);
+            }
         }
 
         // Animated traffic pulses moving caller -> callee on active edges.
-        if (ce.activeNow && !isSpawn) {
+        if (ce.activeNow && !isSpawn && !isSplit) {
             for (int k = 0; k < 2; ++k) {
                 const qreal t = std::fmod(m_pulsePhase + k * 0.5, 1.0);
                 const QPointF p = ce.path.pointAtPercent(t);

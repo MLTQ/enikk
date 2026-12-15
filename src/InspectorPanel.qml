@@ -266,7 +266,9 @@ Rectangle {
                         Repeater {
                             model: [
                                 { k: qsTr("PID / PPID"), v: (nodeSection.n.pid || 0) + " / " + (nodeSection.n.ppid || 0) },
-                                { k: qsTr("GPU"), v: (nodeSection.n.gpuIndex >= 0) ? ("GPU " + nodeSection.n.gpuIndex) : qsTr("CPU / Host") },
+                                { k: qsTr("GPU"), v: (nodeSection.n.gpuIndices && nodeSection.n.gpuIndices.length > 1)
+                                                     ? ("GPU " + nodeSection.n.gpuIndices.join(" + "))
+                                                     : ((nodeSection.n.gpuIndex >= 0) ? ("GPU " + nodeSection.n.gpuIndex) : qsTr("CPU / Host")) },
                                 { k: qsTr("VRAM"), v: nodeSection.n.vramText || "0 B" },
                                 { k: qsTr("SM / CPU"), v: (nodeSection.n.smUtil || 0) + "% / " + Math.round(nodeSection.n.cpuPercent || 0) + "%" },
                                 { k: qsTr("Host RAM"), v: nodeSection.n.rssText || "0 B" },
@@ -292,6 +294,52 @@ Rectangle {
                                         font.pixelSize: 11
                                         font.family: "monospace"
                                         elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Per-GPU breakdown when a single process spans multiple GPUs.
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: !!(nodeSection.n.gpuAllocations && nodeSection.n.gpuAllocations.length > 1)
+                        spacing: 4
+                        Text { text: qsTr("Per-GPU Split"); color: theme.muted; font.pixelSize: 11; font.weight: Font.DemiBold }
+                        Repeater {
+                            model: nodeSection.n.gpuAllocations || []
+                            delegate: Rectangle {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                height: 26
+                                radius: Math.min(4, Math.max(0, theme.radius))
+                                color: theme.background
+                                border.width: 1
+                                border.color: theme.border
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    spacing: 8
+                                    Text {
+                                        text: "GPU " + modelData.gpuIndex
+                                        color: theme.cyan
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        font.family: "monospace"
+                                    }
+                                    Text {
+                                        text: modelData.vramText || "0 B"
+                                        color: theme.foreground
+                                        font.pixelSize: 11
+                                        font.family: "monospace"
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                    Text {
+                                        text: "SM " + (modelData.smUtil || 0) + "% · MEM " + (modelData.gpuMemUtil || 0) + "%"
+                                        color: (modelData.smUtil || 0) >= 15 ? theme.accent : theme.muted
+                                        font.pixelSize: 10
+                                        font.family: "monospace"
                                     }
                                 }
                             }

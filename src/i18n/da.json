@@ -87,6 +87,8 @@
   "Show / hide parent-child spawn edges": "Vis / skjul forælder-barn-pile",
   "Toggle bottom rolling timeline": "Vis / skjul aktivitetstidslinje",
   "Toggle right inspector & prompts panel": "Vis / skjul inspektør- og promptpanel",
+  "Per-GPU Split": "Pr-GPU-fordeling",
+  "split · PID %1": "delt · PID %1",
   "SM% (solid) · Mem BW% (dashed)": "SM% (fast) · Hukommelsesbåndbredde (stiplet)",
   "Reset dragged node positions & zoom": "Nulstil layout og zoom",
   "Focus process / model / prompt search": "Fokusér søgefeltet",

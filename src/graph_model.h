@@ -21,6 +21,17 @@ struct SubModelState {
     qint64 lastChangedMs = 0;
 };
 
+struct NodeGpuAllocation {
+    int gpuIndex = -1;
+    quint64 vramBytes = 0;
+    int smUtil = 0;
+    int gpuMemUtil = 0;
+    bool isCompute = false;
+    bool isGraphics = false;
+    QVector<int> smHistory;
+    QVector<int> memUtilHistory;
+};
+
 struct NodeState {
     QString id;
     qint64 pid = 0;
@@ -33,6 +44,7 @@ struct NodeState {
     QString cwd;
     int gpuIndex = -1;
     QVector<int> gpuIndices;
+    QVector<NodeGpuAllocation> gpuAllocations;
     quint64 vramBytes = 0;
     int smUtil = 0;
     int gpuMemUtil = 0;

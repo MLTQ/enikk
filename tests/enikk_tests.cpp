@@ -266,6 +266,82 @@ private slots:
         QCOMPARE(model.exchanges().first().responseText, QStringLiteral("world"));
     }
 
+    void graphModelTracksMultiGpuSinglePid() {
+        GraphModel model;
+
+        GpuSnapshot g0;
+        g0.index = 0;
+        g0.name = QStringLiteral("RTX 2070 SUPER");
+        g0.memTotalBytes = 8ULL * 1024 * 1024 * 1024;
+        g0.memUsedBytes = 4600ULL * 1024 * 1024;
+        GpuProcessSample gp0;
+        gp0.pid = 7777;
+        gp0.vramBytes = 4540ULL * 1024 * 1024;
+        gp0.smUtil = 12;
+        gp0.memUtil = 8;
+        gp0.isCompute = true;
+        g0.processes.append(gp0);
+
+        GpuSnapshot g1;
+        g1.index = 1;
+        g1.name = QStringLiteral("RTX 4090");
+        g1.memTotalBytes = 24ULL * 1024 * 1024 * 1024;
+        g1.memUsedBytes = 19500ULL * 1024 * 1024;
+        GpuProcessSample gp1;
+        gp1.pid = 7777;
+        gp1.vramBytes = 19014ULL * 1024 * 1024;
+        gp1.smUtil = 84;
+        gp1.memUtil = 41;
+        gp1.isCompute = true;
+        g1.processes.append(gp1);
+
+        ProcSnapshot ps;
+        ProcessInfo p;
+        p.pid = 7777;
+        p.comm = QStringLiteral("model-serve");
+        p.displayName = QStringLiteral("model-serve");
+        p.role = QStringLiteral("server");
+        p.listeningPorts = {8005};
+        ps.processes.insert(7777, p);
+
+        model.updateSnapshot(2000000, {g0, g1}, ps);
+
+        const NodeState *node = model.findNode(QStringLiteral("pid:7777"));
+        QVERIFY(node != nullptr);
+        QCOMPARE(node->gpuIndex, 1);
+        QCOMPARE(node->gpuIndices, QVector<int>({0, 1}));
+        QCOMPARE(node->gpuAllocations.size(), 2);
+        QCOMPARE(node->gpuAllocations[0].gpuIndex, 0);
+        QCOMPARE(node->gpuAllocations[0].vramBytes, gp0.vramBytes);
+        QCOMPARE(node->gpuAllocations[0].smUtil, 12);
+        QCOMPARE(node->gpuAllocations[1].gpuIndex, 1);
+        QCOMPARE(node->gpuAllocations[1].vramBytes, gp1.vramBytes);
+        QCOMPARE(node->gpuAllocations[1].smUtil, 84);
+
+        // Verify stacked VRAM bar segments exist on BOTH GPUs with exact per-GPU slices.
+        const QVariantList gpusVar = model.gpusToVariant();
+        QCOMPARE(gpusVar.size(), 2);
+        const QVariantList seg0 = gpusVar[0].toMap().value(QStringLiteral("segments")).toList();
+        const QVariantList seg1 = gpusVar[1].toMap().value(QStringLiteral("segments")).toList();
+        QCOMPARE(seg0.size(), 1);
+        QCOMPARE(seg1.size(), 1);
+        QVERIFY(seg0[0].toMap().value(QStringLiteral("ratio")).toDouble() > 0.50);
+        QVERIFY(seg0[0].toMap().value(QStringLiteral("ratio")).toDouble() < 0.60);
+        QVERIFY(seg1[0].toMap().value(QStringLiteral("ratio")).toDouble() > 0.75);
+        QVERIFY(seg1[0].toMap().value(QStringLiteral("ratio")).toDouble() < 0.82);
+
+        // Verify timeline creates residency spans on BOTH GPU 0 and GPU 1.
+        const QVariantList spans = model.timelineToVariant(2000000, 300).value(QStringLiteral("spans")).toList();
+        bool hasSpan0 = false, hasSpan1 = false;
+        for (const QVariant &sv : spans) {
+            const int gi = sv.toMap().value(QStringLiteral("gpuIndex"), -1).toInt();
+            if (gi == 0) hasSpan0 = true;
+            if (gi == 1) hasSpan1 = true;
+        }
+        QVERIFY(hasSpan0);
+        QVERIFY(hasSpan1);
+    }
+
     void backendDemoModePopulatesSnapshot() {
         Backend backend(true, false);
         QCOMPARE(backend.gpus().size(), 2);

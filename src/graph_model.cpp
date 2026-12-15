@@ -9,12 +9,12 @@ namespace {
 
 constexpr int kMaxHistorySamples = 60; // ~30s of live per-card usage history at 2 Hz
 
-QString inferStatusBadge(const NodeState &n) {
+QString inferStatusBadgeForUtil(const NodeState &n, int smUtil) {
     if (!n.alive)
         return QStringLiteral("EXITED");
     if (!n.stage.isEmpty())
         return n.stage.toUpper();
-    if (n.smUtil >= 15) {
+    if (smUtil >= 15) {
         if (n.role == QLatin1String("compute"))
             return QStringLiteral("TRAINING");
         return QStringLiteral("GENERATING");
@@ -24,6 +24,10 @@ QString inferStatusBadge(const NodeState &n) {
     if (!n.listeningPorts.isEmpty())
         return QStringLiteral("READY");
     return QStringLiteral("IDLE");
+}
+
+QString inferStatusBadge(const NodeState &n) {
+    return inferStatusBadgeForUtil(n, n.smUtil);
 }
 
 QString formatRate(double bps) {
@@ -110,12 +114,17 @@ void GraphModel::updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, 
         node.alive = true;
         node.lastSeenMs = nowMs;
 
-        // GPU residency: place processes into a physical GPU bay when they hold
-        // a CUDA/compute context or >= 150 MiB VRAM. Lightweight GUI launchers
-        // (e.g. tray windows using ~50 MiB OpenGL) remain in the Agents & Clients
-        // lane with arrows pointing into their model servers.
+        // GPU residency: place processes into EVERY physical GPU bay they occupy when
+        // they hold a CUDA/compute context or >= 150 MiB VRAM (supports single-PID
+        // multi-GPU tensor/pipeline splits across 2, 4, or 8+ GPUs). Lightweight GUI
+        // launchers (e.g. tray windows using ~50 MiB OpenGL) stay in Agents & Clients.
+        QHash<int, NodeGpuAllocation> prevAllocs;
+        for (const auto &existing : node.gpuAllocations)
+            prevAllocs.insert(existing.gpuIndex, existing);
+
         node.gpuIndex = -1;
         node.gpuIndices.clear();
+        node.gpuAllocations.clear();
         node.vramBytes = 0;
         node.smUtil = 0;
         node.gpuMemUtil = 0;
@@ -123,11 +132,27 @@ void GraphModel::updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, 
             quint64 maxVramOnOne = 0;
             bool anyCompute = false;
             int bestGpu = -1;
+            QHash<int, GpuProcessSample> mergedByGpu;
             for (const auto &pair : pidGpuAlloc[pid]) {
                 const int gIdx = pair.first;
                 const auto &gs = pair.second;
-                if (!node.gpuIndices.contains(gIdx))
-                    node.gpuIndices.append(gIdx);
+                auto &m = mergedByGpu[gIdx];
+                m.pid = gs.pid;
+                m.vramBytes = qMax(m.vramBytes, gs.vramBytes);
+                m.smUtil = qMax(m.smUtil, gs.smUtil);
+                m.memUtil = qMax(m.memUtil, gs.memUtil);
+                m.encUtil = qMax(m.encUtil, gs.encUtil);
+                m.decUtil = qMax(m.decUtil, gs.decUtil);
+                m.isCompute = m.isCompute || gs.isCompute;
+                m.isGraphics = m.isGraphics || gs.isGraphics;
+            }
+
+            QVector<int> sortedGpuIds = mergedByGpu.keys().toVector();
+            std::sort(sortedGpuIds.begin(), sortedGpuIds.end());
+
+            for (int gIdx : sortedGpuIds) {
+                const auto &gs = mergedByGpu[gIdx];
+                node.gpuIndices.append(gIdx);
                 node.vramBytes += gs.vramBytes;
                 if (gs.isCompute)
                     anyCompute = true;
@@ -138,8 +163,27 @@ void GraphModel::updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, 
                 node.smUtil = qMax(node.smUtil, gs.smUtil);
                 node.gpuMemUtil = qMax(node.gpuMemUtil, gs.memUtil);
             }
-            if (node.role == QLatin1String("desktop") || anyCompute || node.vramBytes >= 150ULL * 1024 * 1024)
+
+            if (node.role == QLatin1String("desktop") || anyCompute || node.vramBytes >= 150ULL * 1024 * 1024) {
                 node.gpuIndex = bestGpu;
+                for (int gIdx : sortedGpuIds) {
+                    const auto &gs = mergedByGpu[gIdx];
+                    NodeGpuAllocation alloc = prevAllocs.value(gIdx);
+                    alloc.gpuIndex = gIdx;
+                    alloc.vramBytes = gs.vramBytes;
+                    alloc.smUtil = gs.smUtil;
+                    alloc.gpuMemUtil = gs.memUtil;
+                    alloc.isCompute = gs.isCompute;
+                    alloc.isGraphics = gs.isGraphics;
+                    alloc.smHistory.append(qBound(0, gs.smUtil, 100));
+                    if (alloc.smHistory.size() > kMaxHistorySamples)
+                        alloc.smHistory.removeFirst();
+                    alloc.memUtilHistory.append(qBound(0, gs.memUtil, 100));
+                    if (alloc.memUtilHistory.size() > kMaxHistorySamples)
+                        alloc.memUtilHistory.removeFirst();
+                    node.gpuAllocations.append(alloc);
+                }
+            }
         }
 
         // Merge detected models + SDK dynamic sub-models.
@@ -493,27 +537,35 @@ void GraphModel::updateTimeline(qint64 nowMs) {
             m_gpuTicks.removeFirst();
     }
 
-    // Track GPU process residency spans automatically.
+    // Track GPU process residency spans automatically across every GPU a process occupies.
     QSet<QString> liveProcSpanKeys;
     for (auto it = m_nodes.begin(); it != m_nodes.end(); ++it) {
         const auto &n = it.value();
         if (!n.alive || n.gpuIndex < 0 || n.role == QLatin1String("desktop"))
             continue;
-        const QString key = QStringLiteral("proc-gpu:%1:%2").arg(n.id).arg(n.gpuIndex);
-        liveProcSpanKeys.insert(key);
-        auto &sp = m_spans[key];
-        if (sp.id.isEmpty()) {
-            sp.id = key;
-            sp.kind = QStringLiteral("model");
-            sp.gpuIndex = n.gpuIndex;
-            sp.nodeId = n.id;
-            sp.startMs = nowMs;
+        auto touchSpan = [&](int gIdx, quint64 vram) {
+            const QString key = QStringLiteral("proc-gpu:%1:%2").arg(n.id).arg(gIdx);
+            liveProcSpanKeys.insert(key);
+            auto &sp = m_spans[key];
+            if (sp.id.isEmpty()) {
+                sp.id = key;
+                sp.kind = QStringLiteral("model");
+                sp.gpuIndex = gIdx;
+                sp.nodeId = n.id;
+                sp.startMs = nowMs;
+            }
+            sp.label = !n.models.isEmpty() ? n.models.first() : n.name;
+            sp.detail = n.name;
+            sp.vramBytes = vram;
+            sp.active = true;
+            sp.endMs = nowMs;
+        };
+        if (!n.gpuAllocations.isEmpty()) {
+            for (const auto &alloc : n.gpuAllocations)
+                touchSpan(alloc.gpuIndex, alloc.vramBytes);
+        } else {
+            touchSpan(n.gpuIndex, n.vramBytes);
         }
-        sp.label = !n.models.isEmpty() ? n.models.first() : n.name;
-        sp.detail = n.name;
-        sp.vramBytes = n.vramBytes;
-        sp.active = true;
-        sp.endMs = nowMs;
     }
 
     for (auto it = m_spans.begin(); it != m_spans.end();) {
@@ -601,6 +653,17 @@ void GraphModel::loadDemoScenario(qint64 nowMs) {
             n.smHistory.append(smPt);
             n.memUtilHistory.append(memPt);
             n.cpuHistory.append(cpuPt);
+        }
+        if (gpuIdx >= 0) {
+            NodeGpuAllocation alloc;
+            alloc.gpuIndex = gpuIdx;
+            alloc.vramBytes = n.vramBytes;
+            alloc.smUtil = n.smUtil;
+            alloc.gpuMemUtil = n.gpuMemUtil;
+            alloc.isCompute = true;
+            alloc.smHistory = n.smHistory;
+            alloc.memUtilHistory = n.memUtilHistory;
+            n.gpuAllocations.append(alloc);
         }
         m_nodes.insert(n.id, n);
     };
@@ -855,21 +918,34 @@ QVariantList GraphModel::gpusToVariant() const {
         m.insert(QStringLiteral("powerW"), g.powerW);
         m.insert(QStringLiteral("powerLimitW"), g.powerLimitW);
 
-        // Compute VRAM allocation segments for the stacked bay bar.
+        // Compute VRAM allocation segments for the stacked bay bar using exact per-GPU slices.
         QVariantList segments;
         quint64 desktopBytes = 0;
         for (const auto &n : m_nodes) {
-            if (!n.alive || n.gpuIndex != g.index || n.vramBytes == 0)
+            if (!n.alive)
+                continue;
+            quint64 sliceBytes = 0;
+            if (!n.gpuAllocations.isEmpty()) {
+                for (const auto &alloc : n.gpuAllocations) {
+                    if (alloc.gpuIndex == g.index) {
+                        sliceBytes = alloc.vramBytes;
+                        break;
+                    }
+                }
+            } else if (n.gpuIndex == g.index) {
+                sliceBytes = n.vramBytes;
+            }
+            if (sliceBytes == 0)
                 continue;
             if (n.role == QLatin1String("desktop")) {
-                desktopBytes += n.vramBytes;
+                desktopBytes += sliceBytes;
                 continue;
             }
             QVariantMap seg;
             seg.insert(QStringLiteral("nodeId"), n.id);
             seg.insert(QStringLiteral("label"), n.name);
             seg.insert(QStringLiteral("role"), n.role);
-            seg.insert(QStringLiteral("ratio"), g.memTotalBytes > 0 ? static_cast<double>(n.vramBytes) / static_cast<double>(g.memTotalBytes) : 0.0);
+            seg.insert(QStringLiteral("ratio"), g.memTotalBytes > 0 ? static_cast<double>(sliceBytes) / static_cast<double>(g.memTotalBytes) : 0.0);
             segments.append(seg);
         }
         if (desktopBytes > 0 && g.memTotalBytes > 0) {
@@ -898,6 +974,29 @@ QVariantMap GraphModel::nodeToVariant(const NodeState &n) const {
     m.insert(QStringLiteral("cmdline"), n.cmdline);
     m.insert(QStringLiteral("cwd"), n.cwd);
     m.insert(QStringLiteral("gpuIndex"), n.gpuIndex);
+    QVariantList gpuIdxList;
+    for (int gi : n.gpuIndices)
+        gpuIdxList.append(gi);
+    m.insert(QStringLiteral("gpuIndices"), gpuIdxList);
+    QVariantList gpuAllocList;
+    for (const auto &alloc : n.gpuAllocations) {
+        QVariantMap am;
+        am.insert(QStringLiteral("gpuIndex"), alloc.gpuIndex);
+        am.insert(QStringLiteral("vramBytes"), static_cast<qint64>(alloc.vramBytes));
+        am.insert(QStringLiteral("vramText"), alloc.vramBytes > 0 ? HttpParser::formatBytes(alloc.vramBytes) : QString());
+        am.insert(QStringLiteral("smUtil"), alloc.smUtil);
+        am.insert(QStringLiteral("gpuMemUtil"), alloc.gpuMemUtil);
+        am.insert(QStringLiteral("statusBadge"), inferStatusBadgeForUtil(n, alloc.smUtil));
+        QVariantList aSmHist, aMemHist;
+        for (int v : alloc.smHistory)
+            aSmHist.append(v);
+        for (int v : alloc.memUtilHistory)
+            aMemHist.append(v);
+        am.insert(QStringLiteral("smHistory"), aSmHist);
+        am.insert(QStringLiteral("memUtilHistory"), aMemHist);
+        gpuAllocList.append(am);
+    }
+    m.insert(QStringLiteral("gpuAllocations"), gpuAllocList);
     m.insert(QStringLiteral("vramBytes"), static_cast<qint64>(n.vramBytes));
     m.insert(QStringLiteral("vramText"), n.vramBytes > 0 ? HttpParser::formatBytes(n.vramBytes) : QString());
     m.insert(QStringLiteral("smUtil"), n.smUtil);

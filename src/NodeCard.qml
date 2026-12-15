@@ -232,6 +232,25 @@ Rectangle {
             }
 
             Rectangle {
+                visible: (nodeData.multiGpuCount || 0) > 1 && card.width >= 165
+                implicitWidth: mgTxt.implicitWidth + 8
+                implicitHeight: card.isCompactCard ? 16 : 17
+                radius: Math.min(4, Math.max(0, theme.radius))
+                color: Qt.rgba(Qt.color(theme.cyan).r, Qt.color(theme.cyan).g, Qt.color(theme.cyan).b, 0.16)
+                border.width: 1
+                border.color: Qt.rgba(Qt.color(theme.cyan).r, Qt.color(theme.cyan).g, Qt.color(theme.cyan).b, 0.65)
+                Text {
+                    id: mgTxt
+                    anchors.centerIn: parent
+                    text: (nodeData.multiGpuCount || 2) + "×GPU"
+                    color: theme.cyan
+                    font.pixelSize: 9
+                    font.weight: Font.Bold
+                    font.family: "monospace"
+                }
+            }
+
+            Rectangle {
                 implicitWidth: badgeText.implicitWidth + 10
                 implicitHeight: card.isCompactCard ? 16 : 17
                 radius: Math.min(4, Math.max(0, theme.radius))
