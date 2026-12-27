@@ -346,6 +346,57 @@ Rectangle {
                         }
                     }
 
+                    // Host RAM breakdown & Disk I/O attribution.
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: !!(nodeSection.n.rssAnonText || nodeSection.n.rssFileText || nodeSection.n.ioReadText || nodeSection.n.ioWriteText || (nodeSection.n.driveNames && nodeSection.n.driveNames.length > 0))
+                        implicitHeight: ramIoCol.implicitHeight + 12
+                        radius: Math.min(4, Math.max(0, theme.radius))
+                        color: theme.background
+                        border.width: 1
+                        border.color: theme.border
+                        ColumnLayout {
+                            id: ramIoCol
+                            anchors.fill: parent
+                            anchors.margins: 7
+                            spacing: 3
+                            Text {
+                                text: qsTr("Memory & Disk I/O")
+                                color: theme.muted
+                                font.pixelSize: 9
+                                font.weight: Font.DemiBold
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                visible: !!(nodeSection.n.rssAnonText || nodeSection.n.rssFileText || nodeSection.n.swapText)
+                                Text { visible: !!nodeSection.n.rssAnonText; text: "Anon " + (nodeSection.n.rssAnonText || ""); color: theme.accent; font.pixelSize: 10; font.family: "monospace" }
+                                Text { visible: !!nodeSection.n.rssFileText; text: "mmap " + (nodeSection.n.rssFileText || ""); color: theme.cyan; font.pixelSize: 10; font.family: "monospace" }
+                                Text { visible: !!nodeSection.n.swapText; text: "Swap " + (nodeSection.n.swapText || ""); color: theme.yellow; font.pixelSize: 10; font.family: "monospace" }
+                                Item { Layout.fillWidth: true }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                visible: !!(nodeSection.n.ioReadText || nodeSection.n.ioWriteText || (nodeSection.n.driveNames && nodeSection.n.driveNames.length > 0))
+                                Text {
+                                    text: "R " + (nodeSection.n.ioReadText || "0 B/s") + " · W " + (nodeSection.n.ioWriteText || "0 B/s")
+                                    color: nodeSection.n.ioReadText ? theme.cyan : theme.muted
+                                    font.pixelSize: 10
+                                    font.family: "monospace"
+                                }
+                                Item { Layout.fillWidth: true }
+                                Text {
+                                    visible: !!(nodeSection.n.driveNames && nodeSection.n.driveNames.length > 0)
+                                    text: (nodeSection.n.driveNames || []).join(", ")
+                                    color: theme.green
+                                    font.pixelSize: 10
+                                    font.family: "monospace"
+                                }
+                            }
+                        }
+                    }
+
                     // Detected Models.
                     ColumnLayout {
                         Layout.fillWidth: true

@@ -223,7 +223,7 @@ Rectangle {
             }
 
             Text {
-                visible: card.isCompactCard && !!nodeData.vramText
+                visible: card.isCompactCard && card.width >= 185 && !!nodeData.vramText
                 text: nodeData.vramText || ""
                 color: theme.foreground
                 font.pixelSize: 11
@@ -375,7 +375,7 @@ Rectangle {
             }
 
             Text {
-                visible: !card.isCompactCard && !!nodeData.vramText
+                visible: (!card.isCompactCard || card.width < 185) && !!nodeData.vramText
                 text: nodeData.vramText || ""
                 color: theme.foreground
                 font.pixelSize: card.isSpaciousGpu ? 13 : (card.width < 205 ? 10 : 11)

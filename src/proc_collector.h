@@ -17,8 +17,16 @@ struct ProcessInfo {
     QString systemdUnit;
     QString role = QStringLiteral("system"); // server, compute, agent, desktop, system
     QStringList detectedModels;
+    QStringList openModelPaths; // full file paths of open/mmap'd model weights for drive attribution
     QVector<quint16> listeningPorts;
     quint64 rssBytes = 0;
+    quint64 rssAnonBytes = 0;
+    quint64 rssFileBytes = 0;
+    quint64 swapBytes = 0;
+    double ioReadBytesPerSec = 0.0;
+    double ioWriteBytesPerSec = 0.0;
+    quint64 ioReadTotalBytes = 0;
+    quint64 ioWriteTotalBytes = 0;
     double cpuPercent = 0.0;
     qint64 startEpochMs = 0;
 };
@@ -71,6 +79,12 @@ private:
         qint64 sampleMs = 0;
     };
 
+    struct IoSample {
+        quint64 readBytes = 0;
+        quint64 writeBytes = 0;
+        qint64 sampleMs = 0;
+    };
+
     struct CachedStatic {
         qint64 startTicks = 0;
         QString comm;
@@ -78,11 +92,14 @@ private:
         QString cwd;
         QString systemdUnit;
         QStringList cmdlineModels;
+        QStringList cmdlinePaths;
         QStringList mappedModels;
+        QStringList mappedPaths;
         qint64 lastMapScanMs = 0;
     };
 
     QHash<qint64, CpuSample> m_prevCpu;
+    QHash<qint64, IoSample> m_prevIo;
     QHash<qint64, CachedStatic> m_cache;
     qint64 m_bootTimeMs = 0;
     long m_clkTck = 100;

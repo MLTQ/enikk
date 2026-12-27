@@ -77,6 +77,7 @@ Backend::Backend(bool demoMode, bool autoStart, QObject *parent)
         m_persistSettings = true;
         QSettings prefs(QStringLiteral("enikk"), QStringLiteral("enikk"));
         m_agentsAtBottom = prefs.value(QStringLiteral("agentsAtBottom"), false).toBool();
+        m_activeView = qBound(0, prefs.value(QStringLiteral("activeView"), 0).toInt(), 3);
         refreshNow();
         m_events.startTapHelper(m_proxy.activeListenPorts());
         m_pollTimer.start();
@@ -103,15 +104,40 @@ void Backend::refreshNow() {
     }
 
     const ProcSnapshot proc = m_proc.sample(gpuPids, computeGpuPids);
-    m_model.updateSnapshot(nowMs, gpus, proc);
+    const SystemSnapshot sys = m_system.sample(nowMs);
+    m_model.updateSnapshot(nowMs, gpus, proc, sys);
     rebuildCaches();
 }
 
 void Backend::rebuildCaches() {
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     m_gpusCache = m_model.gpusToVariant();
+    m_drivesCache = m_model.drivesToVariant(m_showDesktop, m_searchQuery);
+    m_ramCache = m_model.ramToVariant();
+    m_ramNodesCache = m_model.ramNodesToVariant(m_showDesktop, m_searchQuery);
     m_nodesCache = m_model.nodesToVariant(m_showDesktop, m_searchQuery);
     m_desktopCache = m_model.desktopNodesToVariant();
+
+    double totR = 0.0, totW = 0.0;
+    bool anyBusy = false;
+    for (const auto &ds : m_model.drives()) {
+        totR += ds.sample.readBytesPerSec;
+        totW += ds.sample.writeBytesPerSec;
+        if (ds.sample.busyPct >= 10)
+            anyBusy = true;
+    }
+    auto fmtRate = [](double bps) -> QString {
+        if (bps >= 1024.0 * 1024.0 * 1024.0)
+            return QStringLiteral("%1 GiB/s").arg(bps / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
+        if (bps >= 1024.0 * 1024.0)
+            return QStringLiteral("%1 MiB/s").arg(bps / (1024.0 * 1024.0), 0, 'f', 1);
+        if (bps >= 1024.0)
+            return QStringLiteral("%1 KiB/s").arg(bps / 1024.0, 0, 'f', 0);
+        return QStringLiteral("0 B/s");
+    };
+    m_totalDiskReadText = fmtRate(totR);
+    m_totalDiskWriteText = fmtRate(totW);
+    m_diskActive = anyBusy || (totR + totW >= 512.0 * 1024.0);
 
     QSet<QString> visIds;
     for (const QVariant &nv : m_nodesCache)
@@ -181,6 +207,18 @@ void Backend::setAgentsAtBottom(bool v) {
     }
     emit settingsChanged();
     showToast(m_agentsAtBottom ? tr("Agents bar moved below GPUs") : tr("Agents bar moved to left"));
+}
+
+void Backend::setActiveView(int view) {
+    const int clamped = qBound(0, view, 3);
+    if (m_activeView == clamped)
+        return;
+    m_activeView = clamped;
+    if (m_persistSettings) {
+        QSettings prefs(QStringLiteral("enikk"), QStringLiteral("enikk"));
+        prefs.setValue(QStringLiteral("activeView"), m_activeView);
+    }
+    emit settingsChanged();
 }
 
 void Backend::setSearchQuery(const QString &q) {
@@ -362,6 +400,8 @@ QByteArray Backend::snapshotJson() const {
     root.insert(QStringLiteral("tapStatus"), tapStatus());
     root.insert(QStringLiteral("eventSocket"), eventSocketPath());
     root.insert(QStringLiteral("gpus"), QJsonArray::fromVariantList(m_gpusCache));
+    root.insert(QStringLiteral("drives"), QJsonArray::fromVariantList(m_drivesCache));
+    root.insert(QStringLiteral("ram"), QJsonObject::fromVariantMap(m_ramCache));
     root.insert(QStringLiteral("nodes"), QJsonArray::fromVariantList(m_nodesCache));
     root.insert(QStringLiteral("edges"), QJsonArray::fromVariantList(m_edgesCache));
     return QJsonDocument(root).toJson(QJsonDocument::Indented);

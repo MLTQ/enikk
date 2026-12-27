@@ -4,6 +4,7 @@
 #include "graph_model.h"
 #include "nvml_collector.h"
 #include "proc_collector.h"
+#include "system_collector.h"
 #include "tap_proxy.h"
 
 #include <QObject>
@@ -17,17 +18,24 @@
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList gpus READ gpus NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList drives READ drives NOTIFY stateChanged)
+    Q_PROPERTY(QVariantMap ram READ ram NOTIFY stateChanged)
+    Q_PROPERTY(QVariantList ramNodes READ ramNodes NOTIFY stateChanged)
     Q_PROPERTY(QVariantList nodes READ nodes NOTIFY stateChanged)
     Q_PROPERTY(QVariantList desktopNodes READ desktopNodes NOTIFY stateChanged)
     Q_PROPERTY(QVariantList edges READ edges NOTIFY stateChanged)
     Q_PROPERTY(QVariantList exchanges READ exchanges NOTIFY exchangesChanged)
     Q_PROPERTY(QVariantList proxies READ proxies NOTIFY proxiesChanged)
     Q_PROPERTY(QVariantMap timelineData READ timelineData NOTIFY stateChanged)
+    Q_PROPERTY(QString totalDiskReadText READ totalDiskReadText NOTIFY stateChanged)
+    Q_PROPERTY(QString totalDiskWriteText READ totalDiskWriteText NOTIFY stateChanged)
+    Q_PROPERTY(bool diskActive READ diskActive NOTIFY stateChanged)
 
     Q_PROPERTY(bool paused READ paused NOTIFY settingsChanged)
     Q_PROPERTY(bool showDesktop READ showDesktop WRITE setShowDesktop NOTIFY settingsChanged)
     Q_PROPERTY(bool showSpawnEdges READ showSpawnEdges WRITE setShowSpawnEdges NOTIFY settingsChanged)
     Q_PROPERTY(bool agentsAtBottom READ agentsAtBottom WRITE setAgentsAtBottom NOTIFY settingsChanged)
+    Q_PROPERTY(int activeView READ activeView WRITE setActiveView NOTIFY settingsChanged)
     Q_PROPERTY(QString searchQuery READ searchQuery WRITE setSearchQuery NOTIFY settingsChanged)
     Q_PROPERTY(int timelineWindowSec READ timelineWindowSec WRITE setTimelineWindowSec NOTIFY settingsChanged)
     Q_PROPERTY(int inspectorTab READ inspectorTab WRITE setInspectorTab NOTIFY selectionChanged)
@@ -55,12 +63,18 @@ public:
     ~Backend() override = default;
 
     QVariantList gpus() const { return m_gpusCache; }
+    QVariantList drives() const { return m_drivesCache; }
+    QVariantMap ram() const { return m_ramCache; }
+    QVariantList ramNodes() const { return m_ramNodesCache; }
     QVariantList nodes() const { return m_nodesCache; }
     QVariantList desktopNodes() const { return m_desktopCache; }
     QVariantList edges() const { return m_edgesCache; }
     QVariantList exchanges() const { return m_exchangesCache; }
     QVariantList proxies() const;
     QVariantMap timelineData() const { return m_timelineCache; }
+    QString totalDiskReadText() const { return m_totalDiskReadText; }
+    QString totalDiskWriteText() const { return m_totalDiskWriteText; }
+    bool diskActive() const { return m_diskActive; }
 
     bool paused() const { return m_paused; }
     bool showDesktop() const { return m_showDesktop; }
@@ -69,6 +83,8 @@ public:
     Q_INVOKABLE void setShowSpawnEdges(bool v);
     bool agentsAtBottom() const { return m_agentsAtBottom; }
     Q_INVOKABLE void setAgentsAtBottom(bool v);
+    int activeView() const { return m_activeView; }
+    Q_INVOKABLE void setActiveView(int view);
     QString searchQuery() const { return m_searchQuery; }
     Q_INVOKABLE void setSearchQuery(const QString &q);
     int timelineWindowSec() const { return m_timelineWindowSec; }
@@ -131,6 +147,7 @@ private:
     bool m_showDesktop = false;
     bool m_showSpawnEdges = true;
     bool m_agentsAtBottom = false;
+    int m_activeView = 0; // 0=GPU, 1=Storage, 2=RAM, 3=All
     QString m_searchQuery;
     int m_timelineWindowSec = 900; // 15 minutes default
     int m_inspectorTab = 0;
@@ -141,6 +158,7 @@ private:
 
     NvmlCollector m_nvml;
     ProcCollector m_proc;
+    SystemCollector m_system;
     TapProxy m_proxy;
     EventServer m_events;
     GraphModel m_model;
@@ -149,10 +167,16 @@ private:
     QString m_toastMessage;
 
     QVariantList m_gpusCache;
+    QVariantList m_drivesCache;
+    QVariantMap m_ramCache;
+    QVariantList m_ramNodesCache;
     QVariantList m_nodesCache;
     QVariantList m_desktopCache;
     QVariantList m_edgesCache;
     QVariantList m_exchangesCache;
     QVariantMap m_timelineCache;
+    QString m_totalDiskReadText;
+    QString m_totalDiskWriteText;
+    bool m_diskActive = false;
     int m_activeEdgeCount = 0;
 };

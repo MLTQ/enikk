@@ -15,6 +15,9 @@ class UsageGraph : public QQuickPaintedItem {
     Q_PROPERTY(QVariantList secondarySeries READ secondarySeries WRITE setSecondarySeries NOTIFY dataChanged)
     Q_PROPERTY(QString primaryLabel READ primaryLabel WRITE setPrimaryLabel NOTIFY dataChanged)
     Q_PROPERTY(QString secondaryLabel READ secondaryLabel WRITE setSecondaryLabel NOTIFY dataChanged)
+    Q_PROPERTY(QString peakLabel READ peakLabel WRITE setPeakLabel NOTIFY dataChanged)
+    Q_PROPERTY(QString topTickLabel READ topTickLabel WRITE setTopTickLabel NOTIFY dataChanged)
+    Q_PROPERTY(QString midTickLabel READ midTickLabel WRITE setMidTickLabel NOTIFY dataChanged)
     Q_PROPERTY(bool detailed READ detailed WRITE setDetailed NOTIFY dataChanged)
     Q_PROPERTY(QColor primaryColor READ primaryColor WRITE setPrimaryColor NOTIFY styleChanged)
     Q_PROPERTY(QColor secondaryColor READ secondaryColor WRITE setSecondaryColor NOTIFY styleChanged)
@@ -37,6 +40,15 @@ public:
 
     QString secondaryLabel() const { return m_secondaryLabel; }
     void setSecondaryLabel(const QString &l);
+
+    QString peakLabel() const { return m_peakLabel; }
+    void setPeakLabel(const QString &l);
+
+    QString topTickLabel() const { return m_topTickLabel; }
+    void setTopTickLabel(const QString &l);
+
+    QString midTickLabel() const { return m_midTickLabel; }
+    void setMidTickLabel(const QString &l);
 
     bool detailed() const { return m_detailed; }
     void setDetailed(bool d);
@@ -65,6 +77,9 @@ private:
     QVariantList m_secondary;
     QString m_primaryLabel;
     QString m_secondaryLabel;
+    QString m_peakLabel;
+    QString m_topTickLabel;
+    QString m_midTickLabel;
     bool m_detailed = false;
 
     QColor m_primaryColor = QColor("#FFD60A");

@@ -32,6 +32,11 @@ ApplicationWindow {
     Shortcut { sequence: "I"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: win.inspectorVisible = !win.inspectorVisible }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: backend.setAgentsAtBottom(!backend.agentsAtBottom) }
     Shortcut { sequence: "F"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: topologyView.resetLayout() }
+    Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: backend.setActiveView((backend.activeView + 1) % 4) }
+    Shortcut { sequence: "Ctrl+1"; context: Qt.ApplicationShortcut; onActivated: backend.setActiveView(0) }
+    Shortcut { sequence: "Ctrl+2"; context: Qt.ApplicationShortcut; onActivated: backend.setActiveView(1) }
+    Shortcut { sequence: "Ctrl+3"; context: Qt.ApplicationShortcut; onActivated: backend.setActiveView(2) }
+    Shortcut { sequence: "Ctrl+4"; context: Qt.ApplicationShortcut; onActivated: backend.setActiveView(3) }
     Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: { win.inspectorVisible = true; backend.setInspectorTab(0) } }
     Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: !searchField.activeFocus; onActivated: { win.inspectorVisible = true; backend.setInspectorTab(1) } }
     Shortcut { sequence: "/"; context: Qt.ApplicationShortcut; onActivated: { searchField.forceActiveFocus(); searchField.selectAll() } }
@@ -105,12 +110,60 @@ ApplicationWindow {
                         }
                     }
 
-                    // Compact per-GPU summary pills.
+                    // Segmented primary view switcher: GPU | Storage | RAM | All.
+                    Rectangle {
+                        implicitWidth: viewTabsRow.implicitWidth + 4
+                        implicitHeight: 28
+                        radius: Math.min(4, Math.max(0, theme.radius))
+                        color: theme.background
+                        border.width: 1
+                        border.color: theme.border
+
+                        RowLayout {
+                            id: viewTabsRow
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            Repeater {
+                                model: [
+                                    { idx: 0, label: qsTr("GPU") },
+                                    { idx: 1, label: qsTr("Storage") },
+                                    { idx: 2, label: qsTr("RAM") },
+                                    { idx: 3, label: qsTr("All") }
+                                ]
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    readonly property bool active: backend.activeView === modelData.idx
+                                    implicitWidth: vtTxt.implicitWidth + 12
+                                    implicitHeight: 22
+                                    radius: Math.min(3, Math.max(0, theme.radius))
+                                    color: active ? theme.accent : "transparent"
+
+                                    Text {
+                                        id: vtTxt
+                                        anchors.centerIn: parent
+                                        text: modelData.label
+                                        color: active ? theme.accentForeground : theme.muted
+                                        font.pixelSize: 10
+                                        font.weight: active ? Font.Bold : Font.Medium
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.setActiveView(modelData.idx)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Compact per-GPU summary pills (hidden on tight widths when viewing Storage/RAM).
                     Repeater {
                         model: backend.gpus
                         delegate: Rectangle {
                             required property var modelData
-                            implicitWidth: gpuPillRow.implicitWidth + 16
+                            visible: win.width >= 1120 || backend.activeView === 0 || backend.activeView === 3
+                            implicitWidth: gpuPillRow.implicitWidth + 14
                             implicitHeight: 28
                             radius: Math.min(4, Math.max(0, theme.radius))
                             color: theme.background
@@ -120,7 +173,7 @@ ApplicationWindow {
                             RowLayout {
                                 id: gpuPillRow
                                 anchors.centerIn: parent
-                                spacing: 7
+                                spacing: 6
                                 Text {
                                     text: "GPU" + modelData.index
                                     color: modelData.index % 2 === 0 ? theme.cyan : theme.accent
@@ -140,23 +193,81 @@ ApplicationWindow {
                                     font.family: "monospace"
                                 }
                                 Text {
+                                    visible: win.width >= 1060
                                     text: modelData.gpuUtil + "%"
                                     color: modelData.gpuUtil > 25 ? theme.accent : theme.muted
                                     font.pixelSize: 11
                                     font.family: "monospace"
                                 }
                                 Text {
+                                    visible: win.width >= 1220
                                     text: modelData.tempC + "°"
                                     color: modelData.tempC > 78 ? theme.red : theme.muted
                                     font.pixelSize: 10
                                     font.family: "monospace"
                                 }
                             }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: backend.setActiveView(0)
+                            }
                         }
+                    }
+
+                    // Compact System RAM summary pill (clickable -> RAM tab).
+                    Rectangle {
+                        id: ramPill
+                        visible: (backend.ram && (backend.ram.totalBytes || 0) > 0) && (win.width >= 1240 || backend.activeView === 2)
+                        implicitWidth: ramPillRow.implicitWidth + 14
+                        implicitHeight: 28
+                        radius: Math.min(4, Math.max(0, theme.radius))
+                        color: theme.background
+                        border.width: 1
+                        border.color: backend.activeView === 2 ? theme.accent : theme.border
+                        RowLayout {
+                            id: ramPillRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Text { text: "RAM"; color: theme.green; font.pixelSize: 10; font.weight: Font.Bold; font.family: "monospace" }
+                            Text {
+                                text: (backend.ram.usedGiB || 0).toLocaleString(Qt.locale(), "f", 1)
+                                    + "/" + (backend.ram.totalGiB || 0).toLocaleString(Qt.locale(), "f", 0) + "G"
+                                color: theme.foreground
+                                font.pixelSize: 11
+                                font.family: "monospace"
+                            }
+                        }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.setActiveView(2) }
+                    }
+
+                    // Compact Storage I/O summary pill (clickable -> Storage tab).
+                    Rectangle {
+                        visible: (backend.drives || []).length > 0 && (win.width >= 1340 || backend.activeView === 1 || backend.diskActive)
+                        implicitWidth: ioPillRow.implicitWidth + 14
+                        implicitHeight: 28
+                        radius: Math.min(4, Math.max(0, theme.radius))
+                        color: theme.background
+                        border.width: 1
+                        border.color: backend.diskActive ? theme.cyan : (backend.activeView === 1 ? theme.accent : theme.border)
+                        RowLayout {
+                            id: ioPillRow
+                            anchors.centerIn: parent
+                            spacing: 5
+                            Text { text: "IO"; color: theme.cyan; font.pixelSize: 10; font.weight: Font.Bold; font.family: "monospace" }
+                            Text {
+                                text: backend.diskActive ? (backend.totalDiskReadText || "0 B/s") : qsTr("idle")
+                                color: backend.diskActive ? theme.foreground : theme.muted
+                                font.pixelSize: 10
+                                font.family: "monospace"
+                            }
+                        }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.setActiveView(1) }
                     }
 
                     // Loopback prompt tap badge (clickable to open Prompts & Setup tab).
                     Rectangle {
+                        visible: win.width >= 1040
                         implicitWidth: tapPillRow.implicitWidth + 14
                         implicitHeight: 28
                         radius: Math.min(4, Math.max(0, theme.radius))
@@ -179,7 +290,7 @@ ApplicationWindow {
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: backend.setInspectorTab(1)
+                            onClicked: { win.inspectorVisible = true; backend.setInspectorTab(1) }
                         }
                     }
 
@@ -188,7 +299,7 @@ ApplicationWindow {
                     // Search filter.
                     TextField {
                         id: searchField
-                        Layout.preferredWidth: Math.max(116, Math.min(190, Math.round(win.width * 0.14)))
+                        Layout.preferredWidth: Math.max(108, Math.min(184, Math.round(win.width * 0.13)))
                         Layout.preferredHeight: 32
                         placeholderText: qsTr("Filter models, PIDs… (/)")
                         font.pixelSize: 11
@@ -196,8 +307,9 @@ ApplicationWindow {
                         onTextChanged: backend.setSearchQuery(text)
                     }
 
-                    // Agents & Clients dock position toggle (Left | Bottom).
+                    // Agents & Clients dock position toggle (Left | Bottom) — GPU view only.
                     Rectangle {
+                        visible: backend.activeView === 0
                         implicitWidth: layoutToggleRow.implicitWidth + 4
                         implicitHeight: 28
                         radius: Math.min(4, Math.max(0, theme.radius))
@@ -291,10 +403,28 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     spacing: 0
 
-                    TopologyView {
-                        id: topologyView
+                    // Active workspace tab: 0=GPU, 1=Storage, 2=RAM, 3=All.
+                    Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+
+                        TopologyView {
+                            id: topologyView
+                            anchors.fill: parent
+                            visible: backend.activeView === 0
+                        }
+                        StorageView {
+                            anchors.fill: parent
+                            visible: backend.activeView === 1
+                        }
+                        RamView {
+                            anchors.fill: parent
+                            visible: backend.activeView === 2
+                        }
+                        CombinedView {
+                            anchors.fill: parent
+                            visible: backend.activeView === 3
+                        }
                     }
 
                     // Bottom synchronized rolling timeline dock.
@@ -328,7 +458,12 @@ ApplicationWindow {
                                         font.weight: Font.DemiBold
                                     }
                                     Text {
-                                        text: qsTr("GPU VRAM / SM% · Model Spans · Prompts")
+                                        text: {
+                                            if (backend.activeView === 1) return qsTr("Storage Read/Write · RAM · Prompts")
+                                            if (backend.activeView === 2) return qsTr("System RAM / Cache · Disk Load · Prompts")
+                                            if (backend.activeView === 3) return qsTr("GPUs · Storage & RAM · Prompts")
+                                            return qsTr("GPU VRAM / SM% · Model Spans · Prompts")
+                                        }
                                         color: theme.muted
                                         font.pixelSize: 10
                                     }
@@ -369,6 +504,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 timelineData: backend.timelineData
+                                viewMode: backend.activeView
                                 selectedExchangeId: backend.selectedExchangeId
                                 selectedNodeId: backend.selectedNodeId
                                 accentColor: theme.accent

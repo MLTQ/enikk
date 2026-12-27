@@ -13,7 +13,12 @@ Enikk is a native C++ / Qt Quick desktop app for Omarchy that visualizes your li
 
 ## Features
 
-- **Zero-config, zero-scroll multi-GPU topology**: Adapts automatically to any GPU layout — 1, 2, 4, or 8+ NVIDIA GPUs via dynamic NVML (`libnvidia-ml.so.1`), AMD GPUs via Linux `amdgpu` DRM sysfs (including hybrid NVIDIA + AMD rigs), or CPU-only hosts — and scales cleanly to any window size without scrolling. GPU bays scale proportionally to each card's total VRAM, and resident process cards scale vertically by live VRAM usage. Reads `/proc` process trees, systemd cgroup unit labels, and detected model weights (CLI flags, open FDs, and memory-mapped `.gguf` / `.safetensors` / `.onnx` / `.pt` files), while hiding desktop browser/compositor GPU noise behind a toggle (`D`).
+- **Four zero-scroll hardware views (`GPU` | `Storage` | `RAM` | `All`)**:
+  - **GPU**: VRAM-proportional GPU bays, VRAM-scaled process cards (including single-PID multi-GPU splits across 2+ GPUs), live per-process SM% + Mem BW% usage graphs, and animated caller → callee connection curves.
+  - **Storage**: Live read/write throughput waveforms, busy %, queue depth, NVMe temperatures, capacity bars, and model-file attribution across all physical drives (NVMe, SATA/USB SSD, HDD — resolving through LUKS/`dm-crypt`).
+  - **RAM**: System RAM, Page Cache (`mmap`'d model weights), and Swap/ZRAM breakdown with dual live waveforms (`RAM / Cache` and `Disk→RAM Load / Swap`) plus proportional Host RAM process cards (`Anon` vs `mmap` vs `Swap`, `LOADING` badges, and direct `SIGKILL`).
+  - **All**: Unified 3-stage hardware dataflow pipeline (`Storage → RAM & Agents → GPUs`) with live drive-to-process streaming arrows alongside traffic and multi-GPU split bridges.
+- **Zero-config multi-GPU topology**: Adapts automatically to any GPU layout — 1, 2, 4, or 8+ NVIDIA GPUs via dynamic NVML (`libnvidia-ml.so.1`), AMD GPUs via Linux `amdgpu` DRM sysfs (including hybrid NVIDIA + AMD rigs), or CPU-only hosts — and scales cleanly to any window size without scrolling. Reads `/proc` process trees, systemd cgroup unit labels, and detected model weights (CLI flags, open FDs, and memory-mapped `.gguf` / `.safetensors` / `.onnx` / `.pt` files), while hiding desktop browser/compositor GPU noise behind a toggle (`D`).
 - **Per-model live usage graphs**: Every card embeds a live utilization waveform — full SM% (solid) + Memory Bandwidth% (dashed) telemetry charts with gridlines and peak readouts on spacious GPU cards, inline sparklines on compact GPU cards, and CPU% sparklines on host agents — so you can tell at a glance which model is driving GPU load.
 - **Live connection graph**: Queries Linux `NETLINK_SOCK_DIAG` (`AF_INET`, `AF_INET6`, `AF_UNIX`, and `tcp_info` byte counters) without root to render animated caller → callee curves with live throughput pulses, 60-second decay trails, and dashed parent-child spawn edges. Switch the **Agents & Clients** lane between **Left** and **Bottom** (`L`), toggle the side inspector (`I`), and clean up VRAM directly with two-step armed `SIGKILL` / `SIGTERM`.
 - **30-minute rolling activity timeline**: Synchronized per-GPU VRAM/SM% waveforms, model load/unload residency spans, and clickable prompt/call markers (`5m` / `15m` / `30m`).
@@ -60,6 +65,8 @@ enikk snapshot --json                 # Headless JSON snapshot of GPUs, processe
 | --- | --- |
 | `Space` | Pause / resume live telemetry capture |
 | `R` | Force immediate refresh |
+| `Ctrl+1..4` | Switch between **GPU**, **Storage**, **RAM**, and **All** views |
+| `V` | Cycle through **GPU**, **Storage**, **RAM**, and **All** tabs |
 | `1` / `2` | Switch between **Inspect** and **Prompts & Responses** tabs |
 | `D` | Show / hide desktop & browser GPU processes |
 | `S` | Show / hide parent-child spawn edges |

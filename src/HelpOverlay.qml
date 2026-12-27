@@ -52,6 +52,8 @@ Rectangle {
                 model: [
                     { k: "Space", d: qsTr("Pause / resume live telemetry capture") },
                     { k: "R", d: qsTr("Force immediate refresh") },
+                    { k: "Ctrl+1..4", d: qsTr("Switch GPU / Storage / RAM / All view") },
+                    { k: "V", d: qsTr("Cycle through GPU, Storage, RAM, and All tabs") },
                     { k: "1 / 2", d: qsTr("Switch Inspector / Prompts & Responses tab") },
                     { k: "D", d: qsTr("Show / hide desktop & browser GPU processes") },
                     { k: "S", d: qsTr("Show / hide parent-child spawn edges") },

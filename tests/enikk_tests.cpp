@@ -16,6 +16,7 @@
 #include "graph_model.h"
 #include "http_parser.h"
 #include "proc_collector.h"
+#include "system_collector.h"
 #include "tap_proxy.h"
 #include "theme.h"
 #include "translator.h"
@@ -342,9 +343,83 @@ private slots:
         QVERIFY(hasSpan1);
     }
 
+    void systemCollectorParsesMemInfoAndMountPaths() {
+        const QByteArray meminfo =
+            "MemTotal:       65536000 kB\n"
+            "MemFree:         8192000 kB\n"
+            "MemAvailable:   36864000 kB\n"
+            "Buffers:          512000 kB\n"
+            "Cached:         28672000 kB\n"
+            "Active(anon):   12288000 kB\n"
+            "Inactive(anon):  4096000 kB\n"
+            "SwapTotal:      32768000 kB\n"
+            "SwapFree:       28672000 kB\n";
+
+        const RamSnapshot ram = SystemCollector::parseMemInfo(meminfo);
+        QCOMPARE(ram.totalBytes, 65536000ULL * 1024ULL);
+        QCOMPARE(ram.usedBytes, (65536000ULL - 36864000ULL) * 1024ULL);
+        QCOMPARE(ram.anonBytes, (12288000ULL + 4096000ULL) * 1024ULL);
+        QCOMPARE(ram.cacheBytes, (28672000ULL + 512000ULL) * 1024ULL);
+        QCOMPARE(ram.swapUsedBytes, (32768000ULL - 28672000ULL) * 1024ULL);
+
+        QCOMPARE(SystemCollector::stripPartitionSuffix(QStringLiteral("/dev/nvme1n1p2")), QStringLiteral("nvme1n1"));
+        QCOMPARE(SystemCollector::stripPartitionSuffix(QStringLiteral("sda1")), QStringLiteral("sda"));
+        QCOMPARE(SystemCollector::stripPartitionSuffix(QStringLiteral("mmcblk0p3")), QStringLiteral("mmcblk0"));
+
+        const QVector<MountEntry> mounts = {
+            {QStringLiteral("/mnt/models"), QStringLiteral("nvme1n1"), QStringLiteral("/dev/nvme1n1p2"), QStringLiteral("ext4")},
+            {QStringLiteral("/home"), QStringLiteral("nvme0n1"), QStringLiteral("/dev/mapper/root"), QStringLiteral("btrfs")},
+            {QStringLiteral("/"), QStringLiteral("nvme0n1"), QStringLiteral("/dev/mapper/root"), QStringLiteral("btrfs")}
+        };
+        QCOMPARE(SystemCollector::resolveDriveForPath(QStringLiteral("/mnt/models/qwen/model.gguf"), mounts), QStringLiteral("nvme1n1"));
+        QCOMPARE(SystemCollector::resolveDriveForPath(QStringLiteral("/home/user/train.py"), mounts), QStringLiteral("nvme0n1"));
+        QCOMPARE(SystemCollector::resolveDriveForPath(QStringLiteral("/mnt/models-other/x"), mounts), QStringLiteral("nvme0n1"));
+
+        // Verify GraphModel attributes drives + RAM breakdown cleanly to processes.
+        GraphModel model;
+        SystemSnapshot sys;
+        sys.ram = ram;
+        sys.mounts = mounts;
+        DriveSample drv;
+        drv.name = QStringLiteral("nvme1n1");
+        drv.model = QStringLiteral("NVMe Test 2TB");
+        drv.transport = QStringLiteral("NVMe");
+        drv.isNvme = true;
+        drv.sizeBytes = 2000ULL * 1024 * 1024 * 1024;
+        drv.readBytesPerSec = 1800.0 * 1024.0 * 1024.0;
+        drv.busyPct = 82;
+        sys.drives.append(drv);
+
+        ProcSnapshot ps;
+        ProcessInfo p;
+        p.pid = 8888;
+        p.comm = QStringLiteral("llama-server");
+        p.displayName = QStringLiteral("llama-server");
+        p.role = QStringLiteral("server");
+        p.rssBytes = 12ULL * 1024 * 1024 * 1024;
+        p.rssAnonBytes = 4ULL * 1024 * 1024 * 1024;
+        p.rssFileBytes = 8ULL * 1024 * 1024 * 1024;
+        p.ioReadBytesPerSec = 1500.0 * 1024.0 * 1024.0;
+        p.openModelPaths = {QStringLiteral("/mnt/models/qwen/model.gguf")};
+        ps.processes.insert(8888, p);
+
+        model.updateSnapshot(3000000, {}, ps, sys);
+        const NodeState *nd = model.findNode(QStringLiteral("pid:8888"));
+        QVERIFY(nd != nullptr);
+        QCOMPARE(nd->driveNames, QStringList{QStringLiteral("nvme1n1")});
+        const QVariantMap nv = model.nodeToVariant(*nd);
+        QCOMPARE(nv.value(QStringLiteral("statusBadge")).toString(), QStringLiteral("LOADING"));
+        const QVariantList drivesVar = model.drivesToVariant();
+        QCOMPARE(drivesVar.size(), 1);
+        QCOMPARE(drivesVar[0].toMap().value(QStringLiteral("attachedNodes")).toList().size(), 1);
+    }
+
     void backendDemoModePopulatesSnapshot() {
         Backend backend(true, false);
         QCOMPARE(backend.gpus().size(), 2);
+        QVERIFY(backend.drives().size() >= 3);
+        QVERIFY(backend.ram().value(QStringLiteral("totalBytes")).toLongLong() > 0);
+        QVERIFY(backend.ramNodes().size() >= 5);
         QVERIFY(backend.nodes().size() >= 6);
         QVERIFY(backend.edges().size() >= 4);
         QVERIFY(backend.exchanges().size() >= 3);
@@ -381,6 +456,7 @@ private slots:
         const QMetaObject *mo = backend.metaObject();
         const char *methods[] = {
             "setAgentsAtBottom(bool)",
+            "setActiveView(int)",
             "setShowDesktop(bool)",
             "setShowSpawnEdges(bool)",
             "setSearchQuery(QString)",
@@ -404,6 +480,10 @@ private slots:
         QCOMPARE(backend.agentsAtBottom(), true);
         QVERIFY(QMetaObject::invokeMethod(&backend, "setAgentsAtBottom", Q_ARG(bool, false)));
         QCOMPARE(backend.agentsAtBottom(), false);
+        QVERIFY(QMetaObject::invokeMethod(&backend, "setActiveView", Q_ARG(int, 3)));
+        QCOMPARE(backend.activeView(), 3);
+        QVERIFY(QMetaObject::invokeMethod(&backend, "setActiveView", Q_ARG(int, 0)));
+        QCOMPARE(backend.activeView(), 0);
     }
 
     void backendKillProcessGuardsAndSigkillsChild() {

@@ -89,6 +89,30 @@ void UsageGraph::setSecondaryLabel(const QString &l) {
     update();
 }
 
+void UsageGraph::setPeakLabel(const QString &l) {
+    if (m_peakLabel == l)
+        return;
+    m_peakLabel = l;
+    emit dataChanged();
+    update();
+}
+
+void UsageGraph::setTopTickLabel(const QString &l) {
+    if (m_topTickLabel == l)
+        return;
+    m_topTickLabel = l;
+    emit dataChanged();
+    update();
+}
+
+void UsageGraph::setMidTickLabel(const QString &l) {
+    if (m_midTickLabel == l)
+        return;
+    m_midTickLabel = l;
+    emit dataChanged();
+    update();
+}
+
 void UsageGraph::setDetailed(bool d) {
     if (m_detailed == d)
         return;
@@ -109,7 +133,7 @@ void UsageGraph::paint(QPainter *painter) {
     const qreal topPad = showDetails ? 18.0 : 2.0;
     const qreal bottomPad = showDetails ? 4.0 : 2.0;
     const qreal leftPad = showDetails ? 6.0 : 1.0;
-    const qreal rightPad = showDetails ? 30.0 : 3.0;
+    const qreal rightPad = showDetails ? ((m_topTickLabel.isEmpty() && m_midTickLabel.isEmpty()) ? 30.0 : 38.0) : 3.0;
     const QRectF plot(leftPad, topPad, qMax<qreal>(8.0, w - leftPad - rightPad),
                       qMax<qreal>(6.0, h - topPad - bottomPad));
 
@@ -142,9 +166,12 @@ void UsageGraph::paint(QPainter *painter) {
                 QColor lblCol = m_mutedColor;
                 lblCol.setAlphaF(0.65);
                 painter->setPen(lblCol);
+                const QString tickTxt = (lvl == 100)
+                    ? (m_topTickLabel.isEmpty() ? QStringLiteral("100%") : m_topTickLabel)
+                    : (m_midTickLabel.isEmpty() ? QStringLiteral("50%") : m_midTickLabel);
                 painter->drawText(QRectF(plot.right() + 2.0, y - 6.0, rightPad - 4.0, 12.0),
                                   Qt::AlignRight | Qt::AlignVCenter,
-                                  QStringLiteral("%1%").arg(lvl));
+                                  tickTxt);
             }
         }
     } else {
@@ -223,20 +250,23 @@ void UsageGraph::paint(QPainter *painter) {
         qreal xCursor = plot.left();
         if (!m_primaryLabel.isEmpty()) {
             painter->setPen(m_primaryColor);
-            const QRectF r(xCursor, 2.0, 96.0, 14.0);
-            painter->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, m_primaryLabel);
-            xCursor += painter->fontMetrics().horizontalAdvance(m_primaryLabel) + 12.0;
+            const qreal pw = painter->fontMetrics().horizontalAdvance(m_primaryLabel) + 4.0;
+            painter->drawText(QRectF(xCursor, 2.0, pw, 14.0), Qt::AlignLeft | Qt::AlignVCenter, m_primaryLabel);
+            xCursor += pw + 10.0;
         }
-        if (!m_secondaryLabel.isEmpty() && xCursor + 72.0 < plot.right()) {
+        if (!m_secondaryLabel.isEmpty() && xCursor + 54.0 < plot.right()) {
             painter->setPen(m_secondaryColor);
-            const QRectF r(xCursor, 2.0, 96.0, 14.0);
-            painter->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, m_secondaryLabel);
+            const qreal sw = painter->fontMetrics().horizontalAdvance(m_secondaryLabel) + 4.0;
+            painter->drawText(QRectF(xCursor, 2.0, qMin(sw, plot.right() - xCursor), 14.0), Qt::AlignLeft | Qt::AlignVCenter, m_secondaryLabel);
+            xCursor += sw + 8.0;
         }
-        if (w >= 210.0) {
+        const QString peakStr = m_peakLabel.isEmpty() ? QStringLiteral("PEAK %1%").arg(peak) : m_peakLabel;
+        const qreal peakW = painter->fontMetrics().horizontalAdvance(peakStr) + 6.0;
+        if (w >= 210.0 && xCursor + peakW < plot.right()) {
             painter->setPen(m_mutedColor);
             painter->drawText(QRectF(plot.left(), 2.0, plot.width(), 14.0),
                               Qt::AlignRight | Qt::AlignVCenter,
-                              QStringLiteral("PEAK %1%").arg(peak));
+                              peakStr);
         }
     }
 }

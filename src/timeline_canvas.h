@@ -10,6 +10,7 @@
 class TimelineCanvas : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QVariantMap timelineData READ timelineData WRITE setTimelineData NOTIFY timelineDataChanged)
+    Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
     Q_PROPERTY(QString selectedExchangeId READ selectedExchangeId WRITE setSelectedExchangeId NOTIFY selectionChanged)
     Q_PROPERTY(QString selectedNodeId READ selectedNodeId WRITE setSelectedNodeId NOTIFY selectionChanged)
     Q_PROPERTY(QColor accentColor READ accentColor WRITE setAccentColor NOTIFY colorsChanged)
@@ -28,6 +29,9 @@ public:
 
     QVariantMap timelineData() const { return m_data; }
     void setTimelineData(const QVariantMap &data);
+
+    int viewMode() const { return m_viewMode; }
+    void setViewMode(int mode) { if (m_viewMode == mode) return; m_viewMode = mode; emit viewModeChanged(); update(); }
 
     QString selectedExchangeId() const { return m_selectedExchangeId; }
     void setSelectedExchangeId(const QString &id) { m_selectedExchangeId = id; emit selectionChanged(); update(); }
@@ -63,6 +67,7 @@ public:
 
 signals:
     void timelineDataChanged();
+    void viewModeChanged();
     void selectionChanged();
     void colorsChanged();
     void hoverChanged();
@@ -77,6 +82,7 @@ private:
     };
 
     QVariantMap m_data;
+    int m_viewMode = 0; // 0=GPU, 1=Storage, 2=RAM, 3=All
     QVector<HitBox> m_hitBoxes;
     QString m_selectedExchangeId;
     QString m_selectedNodeId;

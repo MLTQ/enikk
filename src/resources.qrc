@@ -2,6 +2,9 @@
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
         <file alias="TopologyView.qml">TopologyView.qml</file>
+        <file alias="StorageView.qml">StorageView.qml</file>
+        <file alias="RamView.qml">RamView.qml</file>
+        <file alias="CombinedView.qml">CombinedView.qml</file>
         <file alias="NodeCard.qml">NodeCard.qml</file>
         <file alias="InspectorPanel.qml">InspectorPanel.qml</file>
         <file alias="HelpOverlay.qml">HelpOverlay.qml</file>

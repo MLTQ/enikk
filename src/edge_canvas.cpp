@@ -274,8 +274,10 @@ void EdgeCanvas::paint(QPainter *painter) {
             }
         }
 
-        // Compact pill label on hovered/selected edges, or short endpoint badge on active edges.
-        if (!ce.label.isEmpty() && (isHovered || isSelected || (ce.activeNow && !isSpawn))) {
+        // Compact pill label on hovered/selected edges, or short endpoint badge on active network edges
+        // (storage "io" links keep their rate on the drive card and reveal details on hover/select).
+        const bool isIo = (ce.kind == QLatin1String("io"));
+        if (!ce.label.isEmpty() && (isHovered || isSelected || (ce.activeNow && !isSpawn && !isSplit && !isIo))) {
             QString text = ce.label;
             if (!isHovered && !isSelected) {
                 text.replace(QStringLiteral("POST /v1/chat/completions"), QStringLiteral("/chat"));

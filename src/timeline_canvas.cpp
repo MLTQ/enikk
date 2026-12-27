@@ -59,7 +59,11 @@ void TimelineCanvas::paint(QPainter *painter) {
         return plotX + frac * plotW;
     };
 
-    const int laneCount = qMax(1, gpus.size()) + 1; // N GPU lanes + 1 Traffic/Prompts lane
+    const int gpuLaneCount = (m_viewMode == 0 || m_viewMode == 3) ? qMax(1, gpus.size()) : 0;
+    const bool showStorageLane = (m_viewMode == 1 || m_viewMode == 2 || m_viewMode == 3);
+    const bool showRamLane = (m_viewMode == 1 || m_viewMode == 2);
+    const int topLanes = gpuLaneCount + (showStorageLane ? 1 : 0) + (showRamLane ? 1 : 0);
+    const int laneCount = topLanes + 1; // top telemetry lanes + 1 Traffic/Prompts lane
     const qreal bodyH = h - axisH;
     const qreal laneH = bodyH / static_cast<qreal>(laneCount);
 
@@ -91,10 +95,12 @@ void TimelineCanvas::paint(QPainter *painter) {
         painter->drawText(lr, i == gridSteps ? Qt::AlignRight | Qt::AlignVCenter : Qt::AlignHCenter | Qt::AlignVCenter, label);
     }
 
-    // Draw GPU swimlanes.
-    const int gpuLaneCount = qMax(1, gpus.size());
+    int curLane = 0;
+
+    // Draw GPU swimlanes (GPU & Combined views).
     for (int g = 0; g < gpuLaneCount; ++g) {
-        const qreal y0 = axisH + g * laneH;
+        const qreal y0 = axisH + curLane * laneH;
+        curLane++;
         const QRectF laneRect(0, y0, w, laneH);
         const QRectF plotRect(plotX, y0 + 2.0, plotW, laneH - 4.0);
 
@@ -209,8 +215,156 @@ void TimelineCanvas::paint(QPainter *painter) {
         (void)laneRect;
     }
 
+    // Draw System RAM / Page Cache swimlane (Storage & RAM views).
+    if (showRamLane) {
+        const qreal y0 = axisH + curLane * laneH;
+        curLane++;
+        const QRectF plotRect(plotX, y0 + 2.0, plotW, laneH - 4.0);
+
+        QColor sep = m_border;
+        sep.setAlphaF(0.6);
+        painter->setPen(QPen(sep, 1.0));
+        painter->drawLine(QPointF(0, y0), QPointF(w, y0));
+
+        const bool showSub = laneH >= 34.0;
+        painter->setPen(m_foreground);
+        painter->drawText(QRectF(10.0, showSub ? (y0 + 4.0) : y0, labelColW - 16.0, showSub ? 16.0 : laneH),
+                          Qt::AlignLeft | Qt::AlignVCenter, tr("System RAM"));
+        if (showSub) {
+            painter->setPen(m_muted);
+            painter->drawText(QRectF(10.0, y0 + 20.0, labelColW - 16.0, 14.0),
+                              Qt::AlignLeft | Qt::AlignVCenter, tr("Used / Page Cache"));
+        }
+
+        if (ticks.size() >= 2) {
+            QPainterPath usedArea, usedLine, cacheLine;
+            bool started = false;
+            qreal lastX = plotRect.left();
+            for (const QVariant &tv : ticks) {
+                const QVariantMap tm = tv.toMap();
+                const qint64 ts = tm.value(QStringLiteral("t")).toLongLong();
+                const qreal x = timeToX(ts);
+                const qreal yUsed = plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("ramUsed")).toDouble(), 1.0) * (plotRect.height() - 4.0);
+                const qreal yCache = plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("ramCache")).toDouble(), 1.0) * (plotRect.height() - 4.0);
+                if (!started) {
+                    usedArea.moveTo(x, plotRect.bottom());
+                    usedArea.lineTo(x, yUsed);
+                    usedLine.moveTo(x, yUsed);
+                    cacheLine.moveTo(x, yCache);
+                    started = true;
+                } else {
+                    usedArea.lineTo(x, yUsed);
+                    usedLine.lineTo(x, yUsed);
+                    cacheLine.lineTo(x, yCache);
+                }
+                lastX = x;
+            }
+            if (started) {
+                usedArea.lineTo(lastX, plotRect.bottom());
+                usedArea.closeSubpath();
+                QColor fill = m_accent;
+                fill.setAlphaF(0.16);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(fill);
+                painter->drawPath(usedArea);
+
+                QColor cacheCol = m_cyan;
+                cacheCol.setAlphaF(0.75);
+                painter->setPen(QPen(cacheCol, 1.2, Qt::DashLine));
+                painter->setBrush(Qt::NoBrush);
+                painter->drawPath(cacheLine);
+
+                QColor lineCol = m_accent;
+                lineCol.setAlphaF(0.9);
+                painter->setPen(QPen(lineCol, 1.5));
+                painter->drawPath(usedLine);
+            }
+        }
+    }
+
+    // Draw Storage I/O swimlane (Storage, RAM, and Combined views).
+    if (showStorageLane) {
+        const qreal y0 = axisH + curLane * laneH;
+        curLane++;
+        const QRectF plotRect(plotX, y0 + 2.0, plotW, laneH - 4.0);
+
+        QColor sep = m_border;
+        sep.setAlphaF(0.6);
+        painter->setPen(QPen(sep, 1.0));
+        painter->drawLine(QPointF(0, y0), QPointF(w, y0));
+
+        double peakMB = 64.0;
+        for (const QVariant &tv : ticks) {
+            const QVariantMap tm = tv.toMap();
+            peakMB = qMax(peakMB, tm.value(QStringLiteral("diskRead")).toDouble());
+            peakMB = qMax(peakMB, tm.value(QStringLiteral("diskWrite")).toDouble());
+        }
+
+        const bool showSub = laneH >= 34.0;
+        painter->setPen(m_foreground);
+        painter->drawText(QRectF(10.0, showSub ? (y0 + 4.0) : y0, labelColW - 16.0, showSub ? 16.0 : laneH),
+                          Qt::AlignLeft | Qt::AlignVCenter,
+                          m_viewMode == 3 ? tr("Storage / RAM") : tr("Storage I/O"));
+        if (showSub) {
+            painter->setPen(m_muted);
+            const QString peakStr = peakMB >= 1024.0
+                ? QStringLiteral("Peak %1 GiB/s").arg(peakMB / 1024.0, 0, 'f', 1)
+                : QStringLiteral("Peak %1 MiB/s").arg(peakMB, 0, 'f', 0);
+            painter->drawText(QRectF(10.0, y0 + 20.0, labelColW - 16.0, 14.0),
+                              Qt::AlignLeft | Qt::AlignVCenter, peakStr);
+        }
+
+        if (ticks.size() >= 2) {
+            QPainterPath readArea, readLine, writeLine;
+            bool started = false;
+            qreal lastX = plotRect.left();
+            const double scale = qMax(1.0, peakMB * 1.1);
+            for (const QVariant &tv : ticks) {
+                const QVariantMap tm = tv.toMap();
+                const qint64 ts = tm.value(QStringLiteral("t")).toLongLong();
+                const qreal x = timeToX(ts);
+                const qreal yRead = plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("diskRead")).toDouble() / scale, 1.0) * (plotRect.height() - 4.0);
+                const qreal yWrite = (m_viewMode == 3)
+                    ? (plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("ramUsed")).toDouble(), 1.0) * (plotRect.height() - 4.0))
+                    : (plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("diskWrite")).toDouble() / scale, 1.0) * (plotRect.height() - 4.0));
+                if (!started) {
+                    readArea.moveTo(x, plotRect.bottom());
+                    readArea.lineTo(x, yRead);
+                    readLine.moveTo(x, yRead);
+                    writeLine.moveTo(x, yWrite);
+                    started = true;
+                } else {
+                    readArea.lineTo(x, yRead);
+                    readLine.lineTo(x, yRead);
+                    writeLine.lineTo(x, yWrite);
+                }
+                lastX = x;
+            }
+            if (started) {
+                readArea.lineTo(lastX, plotRect.bottom());
+                readArea.closeSubpath();
+                QColor fill = m_cyan;
+                fill.setAlphaF(0.16);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(fill);
+                painter->drawPath(readArea);
+
+                QColor wCol = m_accent;
+                wCol.setAlphaF(0.75);
+                painter->setPen(QPen(wCol, 1.2, Qt::DashLine));
+                painter->setBrush(Qt::NoBrush);
+                painter->drawPath(writeLine);
+
+                QColor rCol = m_cyan;
+                rCol.setAlphaF(0.9);
+                painter->setPen(QPen(rCol, 1.5));
+                painter->drawPath(readLine);
+            }
+        }
+    }
+
     // Bottom swimlane: Traffic & Captured Exchanges.
-    const qreal exY0 = axisH + gpuLaneCount * laneH;
+    const qreal exY0 = axisH + curLane * laneH;
     QColor sep = m_border;
     sep.setAlphaF(0.6);
     painter->setPen(QPen(sep, 1.0));

@@ -14,6 +14,7 @@ HEADERS += \
     ../src/http_parser.h \
     ../src/nvml_collector.h \
     ../src/proc_collector.h \
+    ../src/system_collector.h \
     ../src/tap_proxy.h \
     ../src/theme.h \
     ../src/timeline_canvas.h \
@@ -29,6 +30,7 @@ SOURCES += \
     ../src/http_parser.cpp \
     ../src/nvml_collector.cpp \
     ../src/proc_collector.cpp \
+    ../src/system_collector.cpp \
     ../src/tap_proxy.cpp \
     ../src/theme.cpp \
     ../src/timeline_canvas.cpp \

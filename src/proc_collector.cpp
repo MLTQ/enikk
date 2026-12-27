@@ -659,6 +659,20 @@ ProcSnapshot ProcCollector::sample(const QSet<qint64> &gpuPids, const QSet<qint6
                 cached.cwd = readSymlinkTarget(QStringLiteral("/proc/%1/cwd").arg(pid));
                 cached.systemdUnit = parseSystemdUnit(readTextFile(QStringLiteral("/proc/%1/cgroup").arg(pid), 4096));
                 cached.cmdlineModels = extractModelsFromCmdline(cached.cmdline);
+                // Extract absolute paths passed on cmdline (e.g. --model-dir /mnt/nvme/...) for drive attribution.
+                const QStringList cmdToks = cached.cmdline.split(' ', Qt::SkipEmptyParts);
+                for (const QString &tok : cmdToks) {
+                    QString candidate = tok;
+                    const int eq = candidate.indexOf('=');
+                    if (eq > 0 && candidate.startsWith('-'))
+                        candidate = candidate.mid(eq + 1);
+                    if (candidate.startsWith('/') && !candidate.startsWith(QLatin1String("/usr/"))
+                        && !candidate.startsWith(QLatin1String("/lib/")) && !candidate.startsWith(QLatin1String("/bin/"))
+                        && !candidate.startsWith(QLatin1String("/etc/")) && !candidate.startsWith(QLatin1String("/proc/"))) {
+                        if (!cached.cmdlinePaths.contains(candidate))
+                            cached.cmdlinePaths.append(candidate);
+                    }
+                }
             }
 
             ProcessInfo info;
@@ -685,6 +699,59 @@ ProcSnapshot ProcCollector::sample(const QSet<qint64> &gpuPids, const QSet<qint6
 
             // Scan /proc/<pid>/fd for socket inodes (and model files for ML/GPU processes).
             const bool inspectModels = gpuPids.contains(pid) || looksLikeMlKeyword(comm) || looksLikeMlKeyword(info.cmdline);
+            const bool inspectMemIo = inspectModels || info.rssBytes >= 32ULL * 1024 * 1024;
+
+            if (inspectMemIo) {
+                // Parse RssAnon / RssFile (mmap'd model weights) / VmSwap from /proc/<pid>/status.
+                QFile stFile(QStringLiteral("/proc/%1/status").arg(pid));
+                if (stFile.open(QIODevice::ReadOnly)) {
+                    const QList<QByteArray> lines = stFile.read(4096).split('\n');
+                    for (const QByteArray &line : lines) {
+                        auto parseKb = [](const QByteArray &l) -> quint64 {
+                            const int c = l.indexOf(':');
+                            if (c < 0)
+                                return 0ULL;
+                            const QList<QByteArray> ps = l.mid(c + 1).trimmed().split(' ');
+                            return ps.isEmpty() ? 0ULL : ps.first().toULongLong() * 1024ULL;
+                        };
+                        if (line.startsWith("RssAnon:"))
+                            info.rssAnonBytes = parseKb(line);
+                        else if (line.startsWith("RssFile:"))
+                            info.rssFileBytes = parseKb(line);
+                        else if (line.startsWith("VmSwap:"))
+                            info.swapBytes = parseKb(line);
+                    }
+                }
+
+                // Parse /proc/<pid>/io for live per-process physical disk read/write rates.
+                QFile ioFile(QStringLiteral("/proc/%1/io").arg(pid));
+                if (ioFile.open(QIODevice::ReadOnly)) {
+                    quint64 rBytes = 0;
+                    quint64 wBytes = 0;
+                    const QList<QByteArray> lines = ioFile.read(1024).split('\n');
+                    for (const QByteArray &line : lines) {
+                        if (line.startsWith("read_bytes:"))
+                            rBytes = line.mid(11).trimmed().toULongLong();
+                        else if (line.startsWith("write_bytes:"))
+                            wBytes = line.mid(12).trimmed().toULongLong();
+                    }
+                    info.ioReadTotalBytes = rBytes;
+                    info.ioWriteTotalBytes = wBytes;
+                    if (m_prevIo.contains(pid)) {
+                        const auto &prevIo = m_prevIo[pid];
+                        const qint64 dtMs = nowMs - prevIo.sampleMs;
+                        if (dtMs > 50) {
+                            const double dtSec = static_cast<double>(dtMs) / 1000.0;
+                            if (rBytes >= prevIo.readBytes)
+                                info.ioReadBytesPerSec = static_cast<double>(rBytes - prevIo.readBytes) / dtSec;
+                            if (wBytes >= prevIo.writeBytes)
+                                info.ioWriteBytesPerSec = static_cast<double>(wBytes - prevIo.writeBytes) / dtSec;
+                        }
+                    }
+                    m_prevIo[pid] = IoSample{rBytes, wBytes, nowMs};
+                }
+            }
+
             QStringList openModelPaths;
             const QString fdDirPath = QStringLiteral("/proc/%1/fd").arg(pid);
             if (DIR *fdDir = opendir(fdDirPath.toUtf8().constData())) {
@@ -722,6 +789,14 @@ ProcSnapshot ProcCollector::sample(const QSet<qint64> &gpuPids, const QSet<qint6
                     }
                 }
                 cached.mappedModels = extractModelsFromPaths(mapPaths);
+                QStringList uniqMapPaths;
+                for (const QString &mp : mapPaths) {
+                    if (!uniqMapPaths.contains(mp))
+                        uniqMapPaths.append(mp);
+                    if (uniqMapPaths.size() >= 16)
+                        break;
+                }
+                cached.mappedPaths = uniqMapPaths;
             }
 
             QStringList models = cached.cmdlineModels;
@@ -734,6 +809,17 @@ ProcSnapshot ProcCollector::sample(const QSet<qint64> &gpuPids, const QSet<qint6
                     models.append(m);
             }
             info.detectedModels = models;
+
+            QStringList allPaths = openModelPaths;
+            for (const QString &mp : cached.mappedPaths) {
+                if (!allPaths.contains(mp))
+                    allPaths.append(mp);
+            }
+            for (const QString &cp : cached.cmdlinePaths) {
+                if (!allPaths.contains(cp))
+                    allPaths.append(cp);
+            }
+            info.openModelPaths = allPaths;
             info.displayName = friendlyProcessName(info.comm, info.cmdline, info.systemdUnit);
 
             snap.processes.insert(pid, info);
@@ -751,6 +837,12 @@ ProcSnapshot ProcCollector::sample(const QSet<qint64> &gpuPids, const QSet<qint6
     for (auto it = m_prevCpu.begin(); it != m_prevCpu.end();) {
         if (!livePids.contains(it.key()))
             it = m_prevCpu.erase(it);
+        else
+            ++it;
+    }
+    for (auto it = m_prevIo.begin(); it != m_prevIo.end();) {
+        if (!livePids.contains(it.key()))
+            it = m_prevIo.erase(it);
         else
             ++it;
     }

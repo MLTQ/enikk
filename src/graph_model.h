@@ -4,6 +4,7 @@
 #include "http_parser.h"
 #include "nvml_collector.h"
 #include "proc_collector.h"
+#include "system_collector.h"
 
 #include <QHash>
 #include <QString>
@@ -49,6 +50,14 @@ struct NodeState {
     int smUtil = 0;
     int gpuMemUtil = 0;
     quint64 rssBytes = 0;
+    quint64 rssAnonBytes = 0;
+    quint64 rssFileBytes = 0;
+    quint64 swapBytes = 0;
+    double ioReadBytesPerSec = 0.0;
+    double ioWriteBytesPerSec = 0.0;
+    quint64 ioReadTotalBytes = 0;
+    quint64 ioWriteTotalBytes = 0;
+    QStringList driveNames;
     double cpuPercent = 0.0;
     QStringList models;
     QVector<SubModelState> subModels;
@@ -58,6 +67,8 @@ struct NodeState {
     QVector<int> smHistory;
     QVector<int> memUtilHistory;
     QVector<int> cpuHistory;
+    QVector<int> rssHistory;
+    QVector<double> ioReadBpsHistory;
     double throughputBytesPerSec = 0.0;
     bool activeTraffic = false;
     bool alive = true;
@@ -85,10 +96,29 @@ struct EdgeState {
     QString lastPath;
 };
 
+struct DriveState {
+    DriveSample sample;
+    QVector<double> readBpsHistory;
+    QVector<double> writeBpsHistory;
+    QVector<int> busyHistory;
+};
+
+struct RamState {
+    RamSnapshot sample;
+    QVector<int> usedPctHistory;
+    QVector<int> cachePctHistory;
+    QVector<int> swapPctHistory;
+    QVector<double> diskReadBpsHistory;
+};
+
 struct TimelineGpuTick {
     qint64 timestampMs = 0;
     QVector<double> vramRatios;
     QVector<double> utilRatios;
+    double ramUsedRatio = 0.0;
+    double ramCacheRatio = 0.0;
+    double diskReadMBps = 0.0;
+    double diskWriteMBps = 0.0;
 };
 
 struct TimelineSpan {
@@ -115,7 +145,8 @@ public:
     static constexpr qint64 kNodeGhostMs = 8 * 1000;           // 8 seconds fade after exit
     static constexpr int kMaxExchanges = 300;
 
-    void updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, const ProcSnapshot &proc);
+    void updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, const ProcSnapshot &proc,
+                        const SystemSnapshot &sys = {});
     void applyCustomModelEvent(const CustomModelEvent &ev);
     void applyCustomStageEvent(const CustomStageEvent &ev);
     void upsertExchange(const ParsedExchange &exchange);
@@ -123,7 +154,10 @@ public:
     void loadDemoScenario(qint64 nowMs);
 
     const QVector<GpuSnapshot> &gpus() const { return m_gpus; }
+    const QVector<DriveState> &drives() const { return m_drives; }
+    const RamState &ram() const { return m_ram; }
     QVector<NodeState> visibleNodes(bool includeDesktop, const QString &search) const;
+    QVector<NodeState> ramNodes(bool includeDesktop, const QString &search) const;
     QVector<NodeState> desktopNodes() const;
     QVector<EdgeState> visibleEdges(const QSet<QString> &nodeIds, bool includeSpawn) const;
     const QVector<ParsedExchange> &exchanges() const { return m_exchanges; }
@@ -133,6 +167,9 @@ public:
     const ParsedExchange *findExchange(const QString &id) const;
 
     QVariantList gpusToVariant() const;
+    QVariantList drivesToVariant(bool includeDesktop = false, const QString &search = {}) const;
+    QVariantMap ramToVariant() const;
+    QVariantList ramNodesToVariant(bool includeDesktop, const QString &search) const;
     QVariantList nodesToVariant(bool includeDesktop, const QString &search) const;
     QVariantList desktopNodesToVariant() const;
     QVariantList edgesToVariant(const QSet<QString> &visibleNodeIds, bool includeSpawn) const;
@@ -153,6 +190,8 @@ private:
     QString nodeIdForPid(qint64 pid) const { return QStringLiteral("pid:%1").arg(pid); }
 
     QVector<GpuSnapshot> m_gpus;
+    QVector<DriveState> m_drives;
+    RamState m_ram;
     QHash<QString, NodeState> m_nodes;
     QHash<QString, EdgeState> m_edges;
     QHash<QString, ByteCounter> m_prevEdgeBytes;

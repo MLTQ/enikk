@@ -19,6 +19,8 @@ QString inferStatusBadgeForUtil(const NodeState &n, int smUtil) {
             return QStringLiteral("TRAINING");
         return QStringLiteral("GENERATING");
     }
+    if (n.ioReadBytesPerSec >= 5.0 * 1024.0 * 1024.0)
+        return QStringLiteral("LOADING");
     if (n.activeTraffic)
         return QStringLiteral("ACTIVE");
     if (!n.listeningPorts.isEmpty())
@@ -31,6 +33,8 @@ QString inferStatusBadge(const NodeState &n) {
 }
 
 QString formatRate(double bps) {
+    if (bps >= 1024.0 * 1024.0 * 1024.0)
+        return QStringLiteral("%1 GiB/s").arg(bps / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
     if (bps >= 1024.0 * 1024.0)
         return QStringLiteral("%1 MiB/s").arg(bps / (1024.0 * 1024.0), 0, 'f', 1);
     if (bps >= 1024.0)
@@ -40,11 +44,78 @@ QString formatRate(double bps) {
     return {};
 }
 
+QString formatCompactRateTick(double bps) {
+    if (bps >= 1024.0 * 1024.0 * 1024.0)
+        return QStringLiteral("%1G/s").arg(bps / (1024.0 * 1024.0 * 1024.0), 0, 'f', 1);
+    if (bps >= 1024.0 * 1024.0)
+        return QStringLiteral("%1M/s").arg(bps / (1024.0 * 1024.0), 0, 'f', 0);
+    if (bps >= 1024.0)
+        return QStringLiteral("%1K/s").arg(bps / 1024.0, 0, 'f', 0);
+    return QStringLiteral("0");
+}
+
+QVariantList normalizeBpsHistory(const QVector<double> &hist, double scaleBps) {
+    QVariantList out;
+    out.reserve(hist.size());
+    const double denom = qMax(1.0, scaleBps);
+    for (double v : hist)
+        out.append(qBound(0, static_cast<int>(std::lround((v / denom) * 100.0)), 100));
+    return out;
+}
+
 } // namespace
 
-void GraphModel::updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, const ProcSnapshot &proc) {
+void GraphModel::updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, const ProcSnapshot &proc,
+                                const SystemSnapshot &sys) {
     m_gpus = gpus;
     m_portToPid = proc.listeningPortToPid;
+
+    // Update storage drives & preserve 60-sample rolling read/write/busy histories.
+    QHash<QString, DriveState> prevDrives;
+    for (const auto &ds : m_drives)
+        prevDrives.insert(ds.sample.name, ds);
+
+    double aggregateDiskReadBps = 0.0;
+    QVector<DriveState> nextDrives;
+    nextDrives.reserve(sys.drives.size());
+    for (const auto &d : sys.drives) {
+        DriveState st = prevDrives.value(d.name);
+        st.sample = d;
+        st.readBpsHistory.append(qMax(0.0, d.readBytesPerSec));
+        if (st.readBpsHistory.size() > kMaxHistorySamples)
+            st.readBpsHistory.removeFirst();
+        st.writeBpsHistory.append(qMax(0.0, d.writeBytesPerSec));
+        if (st.writeBpsHistory.size() > kMaxHistorySamples)
+            st.writeBpsHistory.removeFirst();
+        st.busyHistory.append(qBound(0, d.busyPct, 100));
+        if (st.busyHistory.size() > kMaxHistorySamples)
+            st.busyHistory.removeFirst();
+        aggregateDiskReadBps += qMax(0.0, d.readBytesPerSec);
+        nextDrives.append(st);
+    }
+    m_drives = nextDrives;
+
+    // Update System RAM / Page Cache / Swap rolling histories.
+    if (sys.ram.totalBytes > 0) {
+        m_ram.sample = sys.ram;
+        const int usedPct = qBound(0, static_cast<int>(std::lround((static_cast<double>(sys.ram.usedBytes) / static_cast<double>(sys.ram.totalBytes)) * 100.0)), 100);
+        const int cachePct = qBound(0, static_cast<int>(std::lround((static_cast<double>(sys.ram.cacheBytes) / static_cast<double>(sys.ram.totalBytes)) * 100.0)), 100);
+        const int swapPct = sys.ram.swapTotalBytes > 0
+            ? qBound(0, static_cast<int>(std::lround((static_cast<double>(sys.ram.swapUsedBytes) / static_cast<double>(sys.ram.swapTotalBytes)) * 100.0)), 100)
+            : 0;
+        m_ram.usedPctHistory.append(usedPct);
+        if (m_ram.usedPctHistory.size() > kMaxHistorySamples)
+            m_ram.usedPctHistory.removeFirst();
+        m_ram.cachePctHistory.append(cachePct);
+        if (m_ram.cachePctHistory.size() > kMaxHistorySamples)
+            m_ram.cachePctHistory.removeFirst();
+        m_ram.swapPctHistory.append(swapPct);
+        if (m_ram.swapPctHistory.size() > kMaxHistorySamples)
+            m_ram.swapPctHistory.removeFirst();
+        m_ram.diskReadBpsHistory.append(aggregateDiskReadBps);
+        if (m_ram.diskReadBpsHistory.size() > kMaxHistorySamples)
+            m_ram.diskReadBpsHistory.removeFirst();
+    }
 
     // Map each PID to its GPU allocations (a process can allocate on multiple GPUs).
     QHash<qint64, QVector<QPair<int, GpuProcessSample>>> pidGpuAlloc;
@@ -54,13 +125,18 @@ void GraphModel::updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, 
     }
 
     // Determine which PIDs belong in the graph: GPU processes, ML servers/compute/agents,
-    // parents of GPU processes, or processes with custom SDK events.
+    // parents of GPU processes, SDK processes, or heavy Host RAM / active Disk I/O processes
+    // (tagged "host" so GPU view stays uncluttered while RAM & Storage views show them).
     QSet<qint64> includedPids;
     for (auto it = proc.processes.begin(); it != proc.processes.end(); ++it) {
         const auto &p = it.value();
+        const bool isHeavyHost = (p.rssBytes >= 128ULL * 1024 * 1024)
+            || (p.ioReadBytesPerSec >= 1024.0 * 1024.0)
+            || (p.ioWriteBytesPerSec >= 1024.0 * 1024.0);
         if (p.role == QLatin1String("server") || p.role == QLatin1String("compute")
             || p.role == QLatin1String("agent") || pidGpuAlloc.contains(p.pid)
-            || m_sdkModelsByPid.contains(p.pid) || m_sdkStageByPid.contains(p.pid)) {
+            || m_sdkModelsByPid.contains(p.pid) || m_sdkStageByPid.contains(p.pid)
+            || isHeavyHost) {
             includedPids.insert(p.pid);
         }
     }
@@ -103,16 +179,42 @@ void GraphModel::updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, 
         node.ppid = p.ppid;
         node.name = p.displayName;
         node.comm = p.comm;
-        node.role = p.role;
+        node.role = (p.role == QLatin1String("system") && !pidGpuAlloc.contains(pid))
+            ? QStringLiteral("host")
+            : p.role;
         node.systemdUnit = p.systemdUnit;
         node.cmdline = p.cmdline;
         node.cwd = p.cwd;
         node.rssBytes = p.rssBytes;
+        node.rssAnonBytes = p.rssAnonBytes;
+        node.rssFileBytes = p.rssFileBytes;
+        node.swapBytes = p.swapBytes;
+        node.ioReadBytesPerSec = p.ioReadBytesPerSec;
+        node.ioWriteBytesPerSec = p.ioWriteBytesPerSec;
+        node.ioReadTotalBytes = p.ioReadTotalBytes;
+        node.ioWriteTotalBytes = p.ioWriteTotalBytes;
         node.cpuPercent = p.cpuPercent;
         node.listeningPorts = p.listeningPorts;
         node.startEpochMs = p.startEpochMs;
         node.alive = true;
         node.lastSeenMs = nowMs;
+
+        // Attribute physical storage drives from open/mmap'd model weight paths (with cwd fallback for active ML I/O).
+        node.driveNames.clear();
+        if (!sys.mounts.isEmpty()) {
+            for (const QString &mp : p.openModelPaths) {
+                const QString drv = SystemCollector::resolveDriveForPath(mp, sys.mounts);
+                if (!drv.isEmpty() && !node.driveNames.contains(drv))
+                    node.driveNames.append(drv);
+            }
+            if (node.driveNames.isEmpty() && !p.cwd.isEmpty()
+                && (node.role == QLatin1String("server") || node.role == QLatin1String("compute")
+                    || p.ioReadBytesPerSec >= 512.0 * 1024.0 || p.ioWriteBytesPerSec >= 512.0 * 1024.0)) {
+                const QString drv = SystemCollector::resolveDriveForPath(p.cwd, sys.mounts);
+                if (!drv.isEmpty())
+                    node.driveNames.append(drv);
+            }
+        }
 
         // GPU residency: place processes into EVERY physical GPU bay they occupy when
         // they hold a CUDA/compute context or >= 150 MiB VRAM (supports single-PID
@@ -218,6 +320,17 @@ void GraphModel::updateSnapshot(qint64 nowMs, const QVector<GpuSnapshot> &gpus, 
         node.cpuHistory.append(cpuClamped);
         if (node.cpuHistory.size() > kMaxHistorySamples)
             node.cpuHistory.removeFirst();
+
+        const int rssPct = (m_ram.sample.totalBytes > 0)
+            ? qBound(0, static_cast<int>(std::lround((static_cast<double>(node.rssBytes) / static_cast<double>(m_ram.sample.totalBytes)) * 100.0)), 100)
+            : 0;
+        node.rssHistory.append(rssPct);
+        if (node.rssHistory.size() > kMaxHistorySamples)
+            node.rssHistory.removeFirst();
+
+        node.ioReadBpsHistory.append(qMax(0.0, node.ioReadBytesPerSec));
+        if (node.ioReadBpsHistory.size() > kMaxHistorySamples)
+            node.ioReadBpsHistory.removeFirst();
     }
 
     // Prune ghost nodes past kNodeGhostMs.
@@ -532,6 +645,17 @@ void GraphModel::updateTimeline(qint64 nowMs) {
             tick.vramRatios.append(qBound(0.0, vr, 1.0));
             tick.utilRatios.append(qBound(0.0, static_cast<double>(g.gpuUtil) / 100.0, 1.0));
         }
+        if (m_ram.sample.totalBytes > 0) {
+            tick.ramUsedRatio = qBound(0.0, static_cast<double>(m_ram.sample.usedBytes) / static_cast<double>(m_ram.sample.totalBytes), 1.0);
+            tick.ramCacheRatio = qBound(0.0, static_cast<double>(m_ram.sample.cacheBytes) / static_cast<double>(m_ram.sample.totalBytes), 1.0);
+        }
+        double totR = 0.0, totW = 0.0;
+        for (const auto &ds : m_drives) {
+            totR += ds.sample.readBytesPerSec;
+            totW += ds.sample.writeBytesPerSec;
+        }
+        tick.diskReadMBps = totR / (1024.0 * 1024.0);
+        tick.diskWriteMBps = totW / (1024.0 * 1024.0);
         m_gpuTicks.append(tick);
         while (!m_gpuTicks.isEmpty() && m_gpuTicks.first().timestampMs < cutoff)
             m_gpuTicks.removeFirst();
@@ -583,6 +707,8 @@ void GraphModel::updateTimeline(qint64 nowMs) {
 
 void GraphModel::loadDemoScenario(qint64 nowMs) {
     m_gpus.clear();
+    m_drives.clear();
+    m_ram = RamState{};
     m_nodes.clear();
     m_edges.clear();
     m_exchanges.clear();
@@ -681,6 +807,63 @@ void GraphModel::loadDemoScenario(qint64 nowMs) {
     addNode(3002, 1002, QStringLiteral("video-diffusion"), QStringLiteral("server"), 1, 3400, 24,
             {QStringLiteral("wan2.1-i2v-14b-fp8.safetensors")}, {8188}, {});
 
+    // Synthetic drives & RAM for deterministic demo / README screenshots (no personal data).
+    auto addDemoDrive = [&](const QString &name, const QString &model, const QString &transport,
+                            bool isNvme, bool rota, quint64 sizeGiB, quint64 usedGiB,
+                            const QString &mountPt, const QString &mountLbl, int tempC,
+                            double readMBps, double writeMBps, int busyPct, int qd, double seed) {
+        DriveState ds;
+        ds.sample.name = name;
+        ds.sample.model = model;
+        ds.sample.transport = transport;
+        ds.sample.isNvme = isNvme;
+        ds.sample.rotational = rota;
+        ds.sample.sizeBytes = sizeGiB * 1024ULL * 1024 * 1024;
+        ds.sample.fsTotalBytes = sizeGiB * 1024ULL * 1024 * 1024;
+        ds.sample.fsUsedBytes = usedGiB * 1024ULL * 1024 * 1024;
+        ds.sample.mountPoints = {mountPt};
+        ds.sample.mountLabels = {mountLbl};
+        ds.sample.tempC = tempC;
+        ds.sample.readBytesPerSec = readMBps * 1024.0 * 1024.0;
+        ds.sample.writeBytesPerSec = writeMBps * 1024.0 * 1024.0;
+        ds.sample.busyPct = busyPct;
+        ds.sample.queueDepth = qd;
+        for (int i = 0; i < 48; ++i) {
+            const double ph = i * 0.25 + seed;
+            const double rScale = qMax(0.0, 0.72 + 0.36 * std::sin(ph) + 0.18 * std::cos(ph * 2.3));
+            const double wScale = qMax(0.0, 0.65 + 0.40 * std::cos(ph * 1.2));
+            ds.readBpsHistory.append(readMBps * 1024.0 * 1024.0 * rScale);
+            ds.writeBpsHistory.append(writeMBps * 1024.0 * 1024.0 * wScale);
+            ds.busyHistory.append(qBound(0, static_cast<int>(busyPct * rScale), 100));
+        }
+        m_drives.append(ds);
+    };
+    addDemoDrive(QStringLiteral("nvme0n1"), QStringLiteral("NVMe Gen4 System 2TB"), QStringLiteral("NVMe"),
+                 true, false, 1860, 1120, QStringLiteral("/home"), QStringLiteral("/home"), 49, 420.0, 68.0, 34, 4, 0.4);
+    addDemoDrive(QStringLiteral("nvme1n1"), QStringLiteral("NVMe Gen4 Models 4TB"), QStringLiteral("NVMe"),
+                 true, false, 3720, 2680, QStringLiteral("/mnt/models"), QStringLiteral("models"), 56, 2180.0, 18.0, 88, 24, 1.7);
+    addDemoDrive(QStringLiteral("sda"), QStringLiteral("SATA SSD Scratch 2TB"), QStringLiteral("SATA SSD"),
+                 false, false, 1860, 840, QStringLiteral("/mnt/datasets"), QStringLiteral("datasets"), 37, 145.0, 24.0, 26, 2, 2.9);
+    addDemoDrive(QStringLiteral("sdb"), QStringLiteral("SATA HDD Archive 8TB"), QStringLiteral("SATA HDD"),
+                 false, true, 7450, 5120, QStringLiteral("/mnt/archive"), QStringLiteral("archive"), 33, 6.4, 0.0, 4, 0, 4.1);
+
+    m_ram.sample.totalBytes = 64ULL * 1024 * 1024 * 1024;
+    m_ram.sample.anonBytes = 19ULL * 1024 * 1024 * 1024;
+    m_ram.sample.cacheBytes = 27ULL * 1024 * 1024 * 1024;
+    m_ram.sample.usedBytes = 24ULL * 1024 * 1024 * 1024;
+    m_ram.sample.availableBytes = 40ULL * 1024 * 1024 * 1024;
+    m_ram.sample.freeBytes = 13ULL * 1024 * 1024 * 1024;
+    m_ram.sample.dirtyBytes = 64ULL * 1024 * 1024;
+    m_ram.sample.swapTotalBytes = 32ULL * 1024 * 1024 * 1024;
+    m_ram.sample.swapUsedBytes = 4600ULL * 1024 * 1024;
+    for (int i = 0; i < 48; ++i) {
+        const double ph = i * 0.18;
+        m_ram.usedPctHistory.append(qBound(10, static_cast<int>(36 + 6 * std::sin(ph) + i * 0.08), 95));
+        m_ram.cachePctHistory.append(qBound(10, static_cast<int>(38 + 5 * std::cos(ph * 0.7) + i * 0.12), 95));
+        m_ram.swapPctHistory.append(qBound(2, static_cast<int>(14 + 2 * std::sin(ph * 0.5)), 80));
+        m_ram.diskReadBpsHistory.append((1900.0 + 900.0 * std::sin(ph * 1.4)) * 1024.0 * 1024.0);
+    }
+
     // Dynamic sub-models on rl-trainer showing 4-model load/unload workflow.
     m_nodes[QStringLiteral("pid:1003")].subModels = {
         {QStringLiteral("critic-0.6b"), 0, 720ULL * 1024 * 1024, QStringLiteral("loaded"), true, nowMs - 30000},
@@ -688,6 +871,34 @@ void GraphModel::loadDemoScenario(qint64 nowMs) {
         {QStringLiteral("prm-verifier"), 0, 980ULL * 1024 * 1024, QStringLiteral("unloaded"), false, nowMs - 95000},
         {QStringLiteral("embed-bge-m3"), 0, 640ULL * 1024 * 1024, QStringLiteral("unloaded"), false, nowMs - 140000}
     };
+
+    // Enrich demo nodes with realistic Host RAM breakdown (Anon vs mmap'd weights) and live drive streaming.
+    auto setDemoRamIo = [&](const QString &nid, quint64 anonMiB, quint64 fileMiB, quint64 swapMiB,
+                            double readMBps, double writeMBps, const QStringList &drives) {
+        if (!m_nodes.contains(nid))
+            return;
+        auto &n = m_nodes[nid];
+        n.rssAnonBytes = anonMiB * 1024ULL * 1024;
+        n.rssFileBytes = fileMiB * 1024ULL * 1024;
+        n.rssBytes = n.rssAnonBytes + n.rssFileBytes;
+        n.swapBytes = swapMiB * 1024ULL * 1024;
+        n.ioReadBytesPerSec = readMBps * 1024.0 * 1024.0;
+        n.ioWriteBytesPerSec = writeMBps * 1024.0 * 1024.0;
+        n.driveNames = drives;
+        const int basePct = qBound(1, static_cast<int>((static_cast<double>(n.rssBytes) / static_cast<double>(m_ram.sample.totalBytes)) * 100.0), 95);
+        for (int i = 0; i < 48; ++i) {
+            const double ph = i * 0.22 + (n.pid % 5);
+            n.rssHistory.append(qBound(1, static_cast<int>(basePct - 3 + (i / 14.0) + std::sin(ph) * 1.5), 95));
+            n.ioReadBpsHistory.append(qMax(0.0, readMBps * (0.75 + 0.35 * std::sin(ph * 1.3)) * 1024.0 * 1024.0));
+        }
+    };
+    setDemoRamIo(QStringLiteral("pid:3001"), 5400, 11800, 0, 1840.0, 12.0, {QStringLiteral("nvme1n1")});
+    setDemoRamIo(QStringLiteral("pid:3002"), 3100, 5200, 140, 340.0, 22.0, {QStringLiteral("nvme1n1"), QStringLiteral("nvme0n1")});
+    setDemoRamIo(QStringLiteral("pid:1003"), 4800, 2900, 220, 145.0, 48.0, {QStringLiteral("sda"), QStringLiteral("nvme0n1")});
+    setDemoRamIo(QStringLiteral("pid:2001"), 1900, 4100, 0, 120.0, 0.0, {QStringLiteral("nvme0n1")});
+    setDemoRamIo(QStringLiteral("pid:2002"), 820, 640, 0, 14.0, 0.0, {QStringLiteral("nvme0n1")});
+    setDemoRamIo(QStringLiteral("pid:1001"), 640, 180, 0, 2.4, 1.2, {QStringLiteral("nvme0n1")});
+    setDemoRamIo(QStringLiteral("pid:1002"), 1180, 420, 80, 6.4, 8.2, {QStringLiteral("sdb")});
 
     auto addEdge = [&](const QString &key, qint64 src, qint64 dst, const QString &kind,
                        quint16 port, const QString &label, double rate, bool active, double intensity) {
@@ -728,6 +939,10 @@ void GraphModel::loadDemoScenario(qint64 nowMs) {
         const double wave1 = 0.58 + 0.28 * std::cos(sec * 0.03);
         t.vramRatios = {0.42 + 0.14 * std::sin(sec * 0.015), 0.78 + 0.06 * std::sin(sec * 0.01)};
         t.utilRatios = {qBound(0.05, wave0, 0.95), qBound(0.1, wave1, 0.98)};
+        t.ramUsedRatio = qBound(0.15, 0.36 + 0.08 * std::sin(sec * 0.012), 0.90);
+        t.ramCacheRatio = qBound(0.15, 0.42 + 0.07 * std::cos(sec * 0.01), 0.90);
+        t.diskReadMBps = qMax(0.0, 1450.0 + 1100.0 * std::sin(sec * 0.035) + 450.0 * std::cos(sec * 0.09));
+        t.diskWriteMBps = qMax(0.0, 95.0 + 75.0 * std::cos(sec * 0.05));
         m_gpuTicks.append(t);
     }
 
@@ -830,6 +1045,8 @@ QVector<NodeState> GraphModel::visibleNodes(bool includeDesktop, const QString &
     const QString q = search.trimmed().toLower();
     QVector<NodeState> out;
     for (const auto &n : m_nodes) {
+        if (n.role == QLatin1String("host"))
+            continue;
         if (!includeDesktop && n.role == QLatin1String("desktop"))
             continue;
         if (!q.isEmpty()) {
@@ -849,6 +1066,37 @@ QVector<NodeState> GraphModel::visibleNodes(bool includeDesktop, const QString &
         if (a.vramBytes != b.vramBytes)
             return a.vramBytes > b.vramBytes;
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+    return out;
+}
+
+QVector<NodeState> GraphModel::ramNodes(bool includeDesktop, const QString &search) const {
+    const QString q = search.trimmed().toLower();
+    QVector<NodeState> out;
+    for (const auto &n : m_nodes) {
+        if (!n.alive || n.rssBytes == 0)
+            continue;
+        if (!includeDesktop && n.role == QLatin1String("desktop"))
+            continue;
+        if (!q.isEmpty()) {
+            const bool match = n.name.toLower().contains(q)
+                || n.comm.toLower().contains(q)
+                || n.systemdUnit.toLower().contains(q)
+                || n.cmdline.toLower().contains(q)
+                || n.models.join(QLatin1Char(' ')).toLower().contains(q)
+                || n.driveNames.join(QLatin1Char(' ')).toLower().contains(q);
+            if (!match)
+                continue;
+        }
+        out.append(n);
+    }
+    std::sort(out.begin(), out.end(), [](const NodeState &a, const NodeState &b) {
+        // Stable bucketed RAM sort (64 MiB quantization) to avoid jitter.
+        const quint64 ba = a.rssBytes / (64ULL * 1024 * 1024);
+        const quint64 bb = b.rssBytes / (64ULL * 1024 * 1024);
+        if (ba != bb)
+            return ba > bb;
+        return a.pid < b.pid;
     });
     return out;
 }
@@ -1001,7 +1249,24 @@ QVariantMap GraphModel::nodeToVariant(const NodeState &n) const {
     m.insert(QStringLiteral("vramText"), n.vramBytes > 0 ? HttpParser::formatBytes(n.vramBytes) : QString());
     m.insert(QStringLiteral("smUtil"), n.smUtil);
     m.insert(QStringLiteral("gpuMemUtil"), n.gpuMemUtil);
+    m.insert(QStringLiteral("rssBytes"), static_cast<qint64>(n.rssBytes));
     m.insert(QStringLiteral("rssText"), HttpParser::formatBytes(n.rssBytes));
+    m.insert(QStringLiteral("rssAnonBytes"), static_cast<qint64>(n.rssAnonBytes));
+    m.insert(QStringLiteral("rssAnonText"), n.rssAnonBytes > 0 ? HttpParser::formatBytes(n.rssAnonBytes) : QString());
+    m.insert(QStringLiteral("rssFileBytes"), static_cast<qint64>(n.rssFileBytes));
+    m.insert(QStringLiteral("rssFileText"), n.rssFileBytes > 0 ? HttpParser::formatBytes(n.rssFileBytes) : QString());
+    m.insert(QStringLiteral("swapBytes"), static_cast<qint64>(n.swapBytes));
+    m.insert(QStringLiteral("swapText"), n.swapBytes > 0 ? HttpParser::formatBytes(n.swapBytes) : QString());
+    m.insert(QStringLiteral("ramShareRatio"), m_ram.sample.totalBytes > 0
+        ? static_cast<double>(n.rssBytes) / static_cast<double>(m_ram.sample.totalBytes)
+        : 0.0);
+    m.insert(QStringLiteral("ioReadBytesPerSec"), n.ioReadBytesPerSec);
+    m.insert(QStringLiteral("ioWriteBytesPerSec"), n.ioWriteBytesPerSec);
+    m.insert(QStringLiteral("ioReadText"), formatRate(n.ioReadBytesPerSec));
+    m.insert(QStringLiteral("ioWriteText"), formatRate(n.ioWriteBytesPerSec));
+    m.insert(QStringLiteral("ioReadTotalText"), n.ioReadTotalBytes > 0 ? HttpParser::formatBytes(n.ioReadTotalBytes) : QString());
+    m.insert(QStringLiteral("ioWriteTotalText"), n.ioWriteTotalBytes > 0 ? HttpParser::formatBytes(n.ioWriteTotalBytes) : QString());
+    m.insert(QStringLiteral("driveNames"), n.driveNames);
     m.insert(QStringLiteral("cpuPercent"), n.cpuPercent);
     m.insert(QStringLiteral("models"), n.models);
     m.insert(QStringLiteral("statusBadge"), inferStatusBadge(n));
@@ -1030,6 +1295,18 @@ QVariantMap GraphModel::nodeToVariant(const NodeState &n) const {
     for (int v : n.cpuHistory)
         cpuHist.append(v);
     m.insert(QStringLiteral("cpuHistory"), cpuHist);
+
+    QVariantList rssHist;
+    for (int v : n.rssHistory)
+        rssHist.append(v);
+    m.insert(QStringLiteral("rssHistory"), rssHist);
+
+    double peakNodeIo = 0.0;
+    for (double v : n.ioReadBpsHistory)
+        peakNodeIo = qMax(peakNodeIo, v);
+    const double nodeIoScale = qMax(peakNodeIo * 1.15, 32.0 * 1024.0 * 1024.0);
+    m.insert(QStringLiteral("ioReadHistory"), normalizeBpsHistory(n.ioReadBpsHistory, nodeIoScale));
+    m.insert(QStringLiteral("ioReadPeakText"), peakNodeIo > 1024.0 ? formatRate(peakNodeIo) : QString());
 
     QVariantList subModels;
     for (const auto &sm : n.subModels) {
@@ -1128,6 +1405,190 @@ QVariantMap GraphModel::exchangeToVariant(const ParsedExchange &ex) const {
     return m;
 }
 
+QVariantList GraphModel::drivesToVariant(bool includeDesktop, const QString &search) const {
+    const QString q = search.trimmed().toLower();
+    QVariantList out;
+    for (const auto &ds : m_drives) {
+        const auto &d = ds.sample;
+
+        // Gather ML/host processes whose open/mapped model files or cwd live on this drive.
+        QVector<const NodeState *> attached;
+        for (const auto &n : m_nodes) {
+            if (!n.alive)
+                continue;
+            if (!includeDesktop && n.role == QLatin1String("desktop"))
+                continue;
+            if (n.driveNames.contains(d.name))
+                attached.append(&n);
+        }
+        std::sort(attached.begin(), attached.end(), [](const NodeState *a, const NodeState *b) {
+            const double ia = a->ioReadBytesPerSec + a->ioWriteBytesPerSec;
+            const double ib = b->ioReadBytesPerSec + b->ioWriteBytesPerSec;
+            if ((ia > 64.0 * 1024.0 || ib > 64.0 * 1024.0) && std::abs(ia - ib) > 64.0 * 1024.0)
+                return ia > ib;
+            const quint64 ma = a->vramBytes + a->rssBytes;
+            const quint64 mb = b->vramBytes + b->rssBytes;
+            if (ma != mb)
+                return ma > mb;
+            return a->pid < b->pid;
+        });
+
+        if (!q.isEmpty()) {
+            bool match = d.name.toLower().contains(q)
+                || d.model.toLower().contains(q)
+                || d.transport.toLower().contains(q)
+                || d.mountLabels.join(QLatin1Char(' ')).toLower().contains(q)
+                || d.mountPoints.join(QLatin1Char(' ')).toLower().contains(q);
+            if (!match) {
+                for (const NodeState *an : attached) {
+                    if (an->name.toLower().contains(q)
+                        || an->models.join(QLatin1Char(' ')).toLower().contains(q)) {
+                        match = true;
+                        break;
+                    }
+                }
+            }
+            if (!match)
+                continue;
+        }
+
+        double peakBps = 0.0;
+        for (double v : ds.readBpsHistory)
+            peakBps = qMax(peakBps, v);
+        for (double v : ds.writeBpsHistory)
+            peakBps = qMax(peakBps, v);
+        const double floorBps = d.isNvme ? (64.0 * 1024.0 * 1024.0) : (16.0 * 1024.0 * 1024.0);
+        const double scaleBps = qMax(peakBps * 1.15, floorBps);
+
+        QVariantMap m;
+        m.insert(QStringLiteral("name"), d.name);
+        m.insert(QStringLiteral("model"), d.model);
+        m.insert(QStringLiteral("transport"), d.transport);
+        m.insert(QStringLiteral("isNvme"), d.isNvme);
+        m.insert(QStringLiteral("rotational"), d.rotational);
+        m.insert(QStringLiteral("sizeBytes"), static_cast<qint64>(d.sizeBytes));
+        m.insert(QStringLiteral("sizeText"), HttpParser::formatBytes(d.sizeBytes));
+        m.insert(QStringLiteral("fsTotalBytes"), static_cast<qint64>(d.fsTotalBytes));
+        m.insert(QStringLiteral("fsUsedBytes"), static_cast<qint64>(d.fsUsedBytes));
+        m.insert(QStringLiteral("fsTotalText"), d.fsTotalBytes > 0 ? HttpParser::formatBytes(d.fsTotalBytes) : QString());
+        m.insert(QStringLiteral("fsUsedText"), d.fsUsedBytes > 0 ? HttpParser::formatBytes(d.fsUsedBytes) : QString());
+        m.insert(QStringLiteral("fsUsedRatio"), d.fsTotalBytes > 0
+            ? qBound(0.0, static_cast<double>(d.fsUsedBytes) / static_cast<double>(d.fsTotalBytes), 1.0)
+            : 0.0);
+        m.insert(QStringLiteral("mountPoints"), d.mountPoints);
+        m.insert(QStringLiteral("mountLabels"), d.mountLabels);
+        m.insert(QStringLiteral("tempC"), d.tempC);
+        m.insert(QStringLiteral("readBytesPerSec"), d.readBytesPerSec);
+        m.insert(QStringLiteral("writeBytesPerSec"), d.writeBytesPerSec);
+        m.insert(QStringLiteral("readRateText"), d.readBytesPerSec >= 1024.0 ? formatRate(d.readBytesPerSec) : QStringLiteral("0 B/s"));
+        m.insert(QStringLiteral("writeRateText"), d.writeBytesPerSec >= 1024.0 ? formatRate(d.writeBytesPerSec) : QStringLiteral("0 B/s"));
+        m.insert(QStringLiteral("peakRateText"), peakBps >= 1024.0 ? (QStringLiteral("PEAK ") + formatRate(peakBps)) : QStringLiteral("IDLE"));
+        m.insert(QStringLiteral("topTickLabel"), formatCompactRateTick(scaleBps));
+        m.insert(QStringLiteral("midTickLabel"), formatCompactRateTick(scaleBps * 0.5));
+        m.insert(QStringLiteral("busyPct"), d.busyPct);
+        m.insert(QStringLiteral("queueDepth"), d.queueDepth);
+        m.insert(QStringLiteral("active"), (d.readBytesPerSec + d.writeBytesPerSec >= 512.0 * 1024.0) || d.busyPct >= 10);
+        m.insert(QStringLiteral("readHistory"), normalizeBpsHistory(ds.readBpsHistory, scaleBps));
+        m.insert(QStringLiteral("writeHistory"), normalizeBpsHistory(ds.writeBpsHistory, scaleBps));
+
+        QVariantList busyHist;
+        for (int v : ds.busyHistory)
+            busyHist.append(v);
+        m.insert(QStringLiteral("busyHistory"), busyHist);
+
+        QVariantList attachedList;
+        for (const NodeState *an : attached) {
+            QVariantMap am;
+            am.insert(QStringLiteral("nodeId"), an->id);
+            am.insert(QStringLiteral("pid"), an->pid);
+            am.insert(QStringLiteral("name"), an->name);
+            am.insert(QStringLiteral("role"), an->role);
+            am.insert(QStringLiteral("model"), an->models.isEmpty() ? QString() : an->models.first());
+            am.insert(QStringLiteral("ioReadBytesPerSec"), an->ioReadBytesPerSec);
+            am.insert(QStringLiteral("ioWriteBytesPerSec"), an->ioWriteBytesPerSec);
+            am.insert(QStringLiteral("ioReadText"), formatRate(an->ioReadBytesPerSec));
+            am.insert(QStringLiteral("ioWriteText"), formatRate(an->ioWriteBytesPerSec));
+            am.insert(QStringLiteral("activeIo"), (an->ioReadBytesPerSec + an->ioWriteBytesPerSec) >= 512.0 * 1024.0);
+            am.insert(QStringLiteral("rssText"), HttpParser::formatBytes(an->rssBytes));
+            am.insert(QStringLiteral("vramText"), an->vramBytes > 0 ? HttpParser::formatBytes(an->vramBytes) : QString());
+            attachedList.append(am);
+        }
+        m.insert(QStringLiteral("attachedNodes"), attachedList);
+        out.append(m);
+    }
+    return out;
+}
+
+QVariantMap GraphModel::ramToVariant() const {
+    const auto &r = m_ram.sample;
+    QVariantMap m;
+    const double total = r.totalBytes > 0 ? static_cast<double>(r.totalBytes) : 1.0;
+    const double usedRatio = r.totalBytes > 0 ? qBound(0.0, static_cast<double>(r.usedBytes) / total, 1.0) : 0.0;
+    const double anonRatio = r.totalBytes > 0 ? qBound(0.0, static_cast<double>(r.anonBytes) / total, 1.0) : 0.0;
+    const double cacheRatio = r.totalBytes > 0 ? qBound(0.0, static_cast<double>(r.cacheBytes) / total, 1.0) : 0.0;
+    const double freeRatio = r.totalBytes > 0 ? qBound(0.0, static_cast<double>(r.freeBytes) / total, 1.0) : 0.0;
+    const double swapRatio = r.swapTotalBytes > 0
+        ? qBound(0.0, static_cast<double>(r.swapUsedBytes) / static_cast<double>(r.swapTotalBytes), 1.0)
+        : 0.0;
+
+    m.insert(QStringLiteral("totalBytes"), static_cast<qint64>(r.totalBytes));
+    m.insert(QStringLiteral("usedBytes"), static_cast<qint64>(r.usedBytes));
+    m.insert(QStringLiteral("availableBytes"), static_cast<qint64>(r.availableBytes));
+    m.insert(QStringLiteral("freeBytes"), static_cast<qint64>(r.freeBytes));
+    m.insert(QStringLiteral("anonBytes"), static_cast<qint64>(r.anonBytes));
+    m.insert(QStringLiteral("cacheBytes"), static_cast<qint64>(r.cacheBytes));
+    m.insert(QStringLiteral("dirtyBytes"), static_cast<qint64>(r.dirtyBytes));
+    m.insert(QStringLiteral("swapTotalBytes"), static_cast<qint64>(r.swapTotalBytes));
+    m.insert(QStringLiteral("swapUsedBytes"), static_cast<qint64>(r.swapUsedBytes));
+
+    m.insert(QStringLiteral("totalGiB"), static_cast<double>(r.totalBytes) / (1024.0 * 1024.0 * 1024.0));
+    m.insert(QStringLiteral("usedGiB"), static_cast<double>(r.usedBytes) / (1024.0 * 1024.0 * 1024.0));
+    m.insert(QStringLiteral("totalText"), HttpParser::formatBytes(r.totalBytes));
+    m.insert(QStringLiteral("usedText"), HttpParser::formatBytes(r.usedBytes));
+    m.insert(QStringLiteral("availableText"), HttpParser::formatBytes(r.availableBytes));
+    m.insert(QStringLiteral("freeText"), HttpParser::formatBytes(r.freeBytes));
+    m.insert(QStringLiteral("anonText"), HttpParser::formatBytes(r.anonBytes));
+    m.insert(QStringLiteral("cacheText"), HttpParser::formatBytes(r.cacheBytes));
+    m.insert(QStringLiteral("swapTotalText"), HttpParser::formatBytes(r.swapTotalBytes));
+    m.insert(QStringLiteral("swapUsedText"), HttpParser::formatBytes(r.swapUsedBytes));
+
+    m.insert(QStringLiteral("usedRatio"), usedRatio);
+    m.insert(QStringLiteral("anonRatio"), anonRatio);
+    m.insert(QStringLiteral("cacheRatio"), cacheRatio);
+    m.insert(QStringLiteral("freeRatio"), freeRatio);
+    m.insert(QStringLiteral("swapRatio"), swapRatio);
+    m.insert(QStringLiteral("usedPct"), static_cast<int>(std::lround(usedRatio * 100.0)));
+    m.insert(QStringLiteral("cachePct"), static_cast<int>(std::lround(cacheRatio * 100.0)));
+    m.insert(QStringLiteral("swapPct"), static_cast<int>(std::lround(swapRatio * 100.0)));
+
+    QVariantList usedH, cacheH, swapH;
+    for (int v : m_ram.usedPctHistory) usedH.append(v);
+    for (int v : m_ram.cachePctHistory) cacheH.append(v);
+    for (int v : m_ram.swapPctHistory) swapH.append(v);
+    m.insert(QStringLiteral("usedPctHistory"), usedH);
+    m.insert(QStringLiteral("cachePctHistory"), cacheH);
+    m.insert(QStringLiteral("swapPctHistory"), swapH);
+
+    double peakDiskRead = 0.0;
+    double curDiskRead = m_ram.diskReadBpsHistory.isEmpty() ? 0.0 : m_ram.diskReadBpsHistory.last();
+    for (double v : m_ram.diskReadBpsHistory)
+        peakDiskRead = qMax(peakDiskRead, v);
+    const double diskScale = qMax(peakDiskRead * 1.15, 64.0 * 1024.0 * 1024.0);
+    m.insert(QStringLiteral("diskLoadHistory"), normalizeBpsHistory(m_ram.diskReadBpsHistory, diskScale));
+    m.insert(QStringLiteral("diskLoadRateText"), curDiskRead >= 1024.0 ? formatRate(curDiskRead) : QStringLiteral("0 B/s"));
+    m.insert(QStringLiteral("diskLoadPeakText"), peakDiskRead >= 1024.0 ? (QStringLiteral("PEAK ") + formatRate(peakDiskRead)) : QStringLiteral("IDLE"));
+    m.insert(QStringLiteral("diskLoadTopTick"), formatCompactRateTick(diskScale));
+    m.insert(QStringLiteral("diskLoadMidTick"), formatCompactRateTick(diskScale * 0.5));
+    return m;
+}
+
+QVariantList GraphModel::ramNodesToVariant(bool includeDesktop, const QString &search) const {
+    QVariantList out;
+    for (const auto &n : ramNodes(includeDesktop, search))
+        out.append(nodeToVariant(n));
+    return out;
+}
+
 QVariantList GraphModel::nodesToVariant(bool includeDesktop, const QString &search) const {
     QVariantList out;
     for (const auto &n : visibleNodes(includeDesktop, search))
@@ -1195,6 +1656,10 @@ QVariantMap GraphModel::timelineToVariant(qint64 nowMs, int windowSec) const {
         for (double x : t.utilRatios) u.append(x);
         tm.insert(QStringLiteral("vram"), v);
         tm.insert(QStringLiteral("util"), u);
+        tm.insert(QStringLiteral("ramUsed"), t.ramUsedRatio);
+        tm.insert(QStringLiteral("ramCache"), t.ramCacheRatio);
+        tm.insert(QStringLiteral("diskRead"), t.diskReadMBps);
+        tm.insert(QStringLiteral("diskWrite"), t.diskWriteMBps);
         ticks.append(tm);
     }
     root.insert(QStringLiteral("ticks"), ticks);
