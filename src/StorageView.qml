@@ -314,19 +314,22 @@ Item {
                             }
                         }
 
-                        // Row 4: Live Read (solid) + Write (dashed) UsageGraph filling main body.
+                        // Row 4: Live Read (left cyan Y-axis, solid) + Write (right accent Y-axis, dashed) UsageGraph.
                         UsageGraph {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             Layout.minimumHeight: 40
                             detailed: !driveCard.isTight
+                            dualAxis: true
                             primarySeries: driveCard.d.readHistory || []
                             secondarySeries: driveCard.d.writeHistory || []
                             primaryLabel: "R " + (driveCard.d.readRateText || "0 B/s")
                             secondaryLabel: "W " + (driveCard.d.writeRateText || "0 B/s")
                             peakLabel: driveCard.d.peakRateText || "IDLE"
-                            topTickLabel: driveCard.d.topTickLabel || ""
-                            midTickLabel: driveCard.d.midTickLabel || ""
+                            leftTopTickLabel: driveCard.d.readTopTickLabel || ""
+                            leftMidTickLabel: driveCard.d.readMidTickLabel || ""
+                            topTickLabel: driveCard.d.writeTopTickLabel || ""
+                            midTickLabel: driveCard.d.writeMidTickLabel || ""
                             primaryColor: theme.cyan
                             secondaryColor: theme.accent
                             gridColor: theme.border
@@ -438,7 +441,9 @@ Item {
                 Item { Layout.fillWidth: true }
 
                 Text {
-                    text: qsTr("Read (solid) · Write (dashed)")
+                    text: root.width < 760
+                        ? qsTr("R: Left · W: Right")
+                        : qsTr("Read: Left axis (solid) · Write: Right axis (dashed)")
                     color: theme.muted
                     opacity: 0.72
                     font.pixelSize: 10

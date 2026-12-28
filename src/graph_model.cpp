@@ -1452,13 +1452,26 @@ QVariantList GraphModel::drivesToVariant(bool includeDesktop, const QString &sea
                 continue;
         }
 
-        double peakBps = 0.0;
+        double readPeakBps = 0.0;
+        double writePeakBps = 0.0;
         for (double v : ds.readBpsHistory)
-            peakBps = qMax(peakBps, v);
+            readPeakBps = qMax(readPeakBps, v);
         for (double v : ds.writeBpsHistory)
-            peakBps = qMax(peakBps, v);
-        const double floorBps = d.isNvme ? (64.0 * 1024.0 * 1024.0) : (16.0 * 1024.0 * 1024.0);
-        const double scaleBps = qMax(peakBps * 1.15, floorBps);
+            writePeakBps = qMax(writePeakBps, v);
+        const double readFloorBps = d.isNvme ? (64.0 * 1024.0 * 1024.0) : (16.0 * 1024.0 * 1024.0);
+        const double writeFloorBps = d.isNvme ? (32.0 * 1024.0 * 1024.0) : (8.0 * 1024.0 * 1024.0);
+        const double readScaleBps = qMax(readPeakBps * 1.15, readFloorBps);
+        const double writeScaleBps = qMax(writePeakBps * 1.15, writeFloorBps);
+
+        QString peakSummary;
+        if (readPeakBps >= 1024.0 && writePeakBps >= 1024.0)
+            peakSummary = QStringLiteral("PK R %1 · W %2").arg(formatCompactRateTick(readPeakBps), formatCompactRateTick(writePeakBps));
+        else if (readPeakBps >= 1024.0)
+            peakSummary = QStringLiteral("PEAK R ") + formatRate(readPeakBps);
+        else if (writePeakBps >= 1024.0)
+            peakSummary = QStringLiteral("PEAK W ") + formatRate(writePeakBps);
+        else
+            peakSummary = QStringLiteral("IDLE");
 
         QVariantMap m;
         m.insert(QStringLiteral("name"), d.name);
@@ -1482,14 +1495,18 @@ QVariantList GraphModel::drivesToVariant(bool includeDesktop, const QString &sea
         m.insert(QStringLiteral("writeBytesPerSec"), d.writeBytesPerSec);
         m.insert(QStringLiteral("readRateText"), d.readBytesPerSec >= 1024.0 ? formatRate(d.readBytesPerSec) : QStringLiteral("0 B/s"));
         m.insert(QStringLiteral("writeRateText"), d.writeBytesPerSec >= 1024.0 ? formatRate(d.writeBytesPerSec) : QStringLiteral("0 B/s"));
-        m.insert(QStringLiteral("peakRateText"), peakBps >= 1024.0 ? (QStringLiteral("PEAK ") + formatRate(peakBps)) : QStringLiteral("IDLE"));
-        m.insert(QStringLiteral("topTickLabel"), formatCompactRateTick(scaleBps));
-        m.insert(QStringLiteral("midTickLabel"), formatCompactRateTick(scaleBps * 0.5));
+        m.insert(QStringLiteral("peakRateText"), peakSummary);
+        m.insert(QStringLiteral("readTopTickLabel"), formatCompactRateTick(readScaleBps));
+        m.insert(QStringLiteral("readMidTickLabel"), formatCompactRateTick(readScaleBps * 0.5));
+        m.insert(QStringLiteral("writeTopTickLabel"), formatCompactRateTick(writeScaleBps));
+        m.insert(QStringLiteral("writeMidTickLabel"), formatCompactRateTick(writeScaleBps * 0.5));
+        m.insert(QStringLiteral("topTickLabel"), formatCompactRateTick(readScaleBps));
+        m.insert(QStringLiteral("midTickLabel"), formatCompactRateTick(readScaleBps * 0.5));
         m.insert(QStringLiteral("busyPct"), d.busyPct);
         m.insert(QStringLiteral("queueDepth"), d.queueDepth);
         m.insert(QStringLiteral("active"), (d.readBytesPerSec + d.writeBytesPerSec >= 512.0 * 1024.0) || d.busyPct >= 10);
-        m.insert(QStringLiteral("readHistory"), normalizeBpsHistory(ds.readBpsHistory, scaleBps));
-        m.insert(QStringLiteral("writeHistory"), normalizeBpsHistory(ds.writeBpsHistory, scaleBps));
+        m.insert(QStringLiteral("readHistory"), normalizeBpsHistory(ds.readBpsHistory, readScaleBps));
+        m.insert(QStringLiteral("writeHistory"), normalizeBpsHistory(ds.writeBpsHistory, writeScaleBps));
 
         QVariantList busyHist;
         for (int v : ds.busyHistory)

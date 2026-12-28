@@ -101,6 +101,8 @@
   "Total Read: %1": "Samlet læsning: %1",
   "Total Write: %1": "Samlet skrivning: %1",
   "Read (solid) · Write (dashed)": "Læsning (fast) · Skrivning (stiplet)",
+  "Read: Left axis (solid) · Write: Right axis (dashed)": "Læsning: Venstre akse (fast) · Skrivning: Højre akse (stiplet)",
+  "R: Left · W: Right": "L: Venstre · S: Højre",
   "System RAM": "System-RAM",
   "Used / Page Cache": "Brugt / Sidecache",
   "Storage I/O": "Lager-I/O",

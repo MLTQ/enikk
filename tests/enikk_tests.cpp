@@ -387,6 +387,7 @@ private slots:
         drv.isNvme = true;
         drv.sizeBytes = 2000ULL * 1024 * 1024 * 1024;
         drv.readBytesPerSec = 1800.0 * 1024.0 * 1024.0;
+        drv.writeBytesPerSec = 42.0 * 1024.0 * 1024.0;
         drv.busyPct = 82;
         sys.drives.append(drv);
 
@@ -411,7 +412,12 @@ private slots:
         QCOMPARE(nv.value(QStringLiteral("statusBadge")).toString(), QStringLiteral("LOADING"));
         const QVariantList drivesVar = model.drivesToVariant();
         QCOMPARE(drivesVar.size(), 1);
-        QCOMPARE(drivesVar[0].toMap().value(QStringLiteral("attachedNodes")).toList().size(), 1);
+        const QVariantMap drvMap = drivesVar[0].toMap();
+        QCOMPARE(drvMap.value(QStringLiteral("attachedNodes")).toList().size(), 1);
+        // Verify Reads and Writes normalize independently against separate Y-axes.
+        QVERIFY(drvMap.value(QStringLiteral("readTopTickLabel")).toString() != drvMap.value(QStringLiteral("writeTopTickLabel")).toString());
+        QVERIFY(drvMap.value(QStringLiteral("readHistory")).toList().last().toInt() >= 80);
+        QVERIFY(drvMap.value(QStringLiteral("writeHistory")).toList().last().toInt() >= 80);
     }
 
     void backendDemoModePopulatesSnapshot() {

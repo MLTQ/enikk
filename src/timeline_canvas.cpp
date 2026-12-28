@@ -293,11 +293,12 @@ void TimelineCanvas::paint(QPainter *painter) {
         painter->setPen(QPen(sep, 1.0));
         painter->drawLine(QPointF(0, y0), QPointF(w, y0));
 
-        double peakMB = 64.0;
+        double peakReadMB = 64.0;
+        double peakWriteMB = 32.0;
         for (const QVariant &tv : ticks) {
             const QVariantMap tm = tv.toMap();
-            peakMB = qMax(peakMB, tm.value(QStringLiteral("diskRead")).toDouble());
-            peakMB = qMax(peakMB, tm.value(QStringLiteral("diskWrite")).toDouble());
+            peakReadMB = qMax(peakReadMB, tm.value(QStringLiteral("diskRead")).toDouble());
+            peakWriteMB = qMax(peakWriteMB, tm.value(QStringLiteral("diskWrite")).toDouble());
         }
 
         const bool showSub = laneH >= 34.0;
@@ -307,9 +308,14 @@ void TimelineCanvas::paint(QPainter *painter) {
                           m_viewMode == 3 ? tr("Storage / RAM") : tr("Storage I/O"));
         if (showSub) {
             painter->setPen(m_muted);
-            const QString peakStr = peakMB >= 1024.0
-                ? QStringLiteral("Peak %1 GiB/s").arg(peakMB / 1024.0, 0, 'f', 1)
-                : QStringLiteral("Peak %1 MiB/s").arg(peakMB, 0, 'f', 0);
+            auto fmtMb = [](double mb) -> QString {
+                return mb >= 1024.0
+                    ? QStringLiteral("%1G/s").arg(mb / 1024.0, 0, 'f', 1)
+                    : QStringLiteral("%1M/s").arg(mb, 0, 'f', 0);
+            };
+            const QString peakStr = (m_viewMode == 3)
+                ? QStringLiteral("R %1 · RAM %").arg(fmtMb(peakReadMB))
+                : QStringLiteral("R %1 · W %2").arg(fmtMb(peakReadMB), fmtMb(peakWriteMB));
             painter->drawText(QRectF(10.0, y0 + 20.0, labelColW - 16.0, 14.0),
                               Qt::AlignLeft | Qt::AlignVCenter, peakStr);
         }
@@ -318,15 +324,16 @@ void TimelineCanvas::paint(QPainter *painter) {
             QPainterPath readArea, readLine, writeLine;
             bool started = false;
             qreal lastX = plotRect.left();
-            const double scale = qMax(1.0, peakMB * 1.1);
+            const double readScale = qMax(1.0, peakReadMB * 1.1);
+            const double writeScale = qMax(1.0, peakWriteMB * 1.1);
             for (const QVariant &tv : ticks) {
                 const QVariantMap tm = tv.toMap();
                 const qint64 ts = tm.value(QStringLiteral("t")).toLongLong();
                 const qreal x = timeToX(ts);
-                const qreal yRead = plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("diskRead")).toDouble() / scale, 1.0) * (plotRect.height() - 4.0);
+                const qreal yRead = plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("diskRead")).toDouble() / readScale, 1.0) * (plotRect.height() - 4.0);
                 const qreal yWrite = (m_viewMode == 3)
                     ? (plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("ramUsed")).toDouble(), 1.0) * (plotRect.height() - 4.0))
-                    : (plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("diskWrite")).toDouble() / scale, 1.0) * (plotRect.height() - 4.0));
+                    : (plotRect.bottom() - qBound(0.0, tm.value(QStringLiteral("diskWrite")).toDouble() / writeScale, 1.0) * (plotRect.height() - 4.0));
                 if (!started) {
                     readArea.moveTo(x, plotRect.bottom());
                     readArea.lineTo(x, yRead);

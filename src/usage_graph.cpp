@@ -97,6 +97,30 @@ void UsageGraph::setPeakLabel(const QString &l) {
     update();
 }
 
+void UsageGraph::setDualAxis(bool d) {
+    if (m_dualAxis == d)
+        return;
+    m_dualAxis = d;
+    emit dataChanged();
+    update();
+}
+
+void UsageGraph::setLeftTopTickLabel(const QString &l) {
+    if (m_leftTopTickLabel == l)
+        return;
+    m_leftTopTickLabel = l;
+    emit dataChanged();
+    update();
+}
+
+void UsageGraph::setLeftMidTickLabel(const QString &l) {
+    if (m_leftMidTickLabel == l)
+        return;
+    m_leftMidTickLabel = l;
+    emit dataChanged();
+    update();
+}
+
 void UsageGraph::setTopTickLabel(const QString &l) {
     if (m_topTickLabel == l)
         return;
@@ -130,10 +154,13 @@ void UsageGraph::paint(QPainter *painter) {
     painter->setRenderHint(QPainter::Antialiasing, true);
 
     const bool showDetails = m_detailed && h >= 52.0 && w >= 120.0;
-    const qreal topPad = showDetails ? 18.0 : 2.0;
+    const bool showDualAxis = showDetails && m_dualAxis && w >= 176.0;
+    const qreal topPad = showDualAxis ? 21.0 : (showDetails ? 18.0 : 2.0);
     const qreal bottomPad = showDetails ? 4.0 : 2.0;
-    const qreal leftPad = showDetails ? 6.0 : 1.0;
-    const qreal rightPad = showDetails ? ((m_topTickLabel.isEmpty() && m_midTickLabel.isEmpty()) ? 30.0 : 38.0) : 3.0;
+    const qreal leftPad = showDualAxis ? 42.0 : (showDetails ? 6.0 : 1.0);
+    const qreal rightPad = showDetails
+        ? (showDualAxis ? 42.0 : ((m_topTickLabel.isEmpty() && m_midTickLabel.isEmpty()) ? 30.0 : 38.0))
+        : 3.0;
     const QRectF plot(leftPad, topPad, qMax<qreal>(8.0, w - leftPad - rightPad),
                       qMax<qreal>(6.0, h - topPad - bottomPad));
 
@@ -146,6 +173,19 @@ void UsageGraph::paint(QPainter *painter) {
         painter->setPen(QPen(border, 1.0));
         painter->setBrush(bg);
         painter->drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 4.0, 4.0);
+
+        // Color-coded vertical Y-axis spines in dual-axis mode (Left = primary, Right = secondary).
+        if (showDualAxis) {
+            QColor lAxis = m_primaryColor;
+            lAxis.setAlphaF(0.45);
+            painter->setPen(QPen(lAxis, 1.0));
+            painter->drawLine(QPointF(plot.left(), plot.top()), QPointF(plot.left(), plot.bottom()));
+
+            QColor rAxis = m_secondaryColor;
+            rAxis.setAlphaF(0.45);
+            painter->setPen(QPen(rAxis, 1.0));
+            painter->drawLine(QPointF(plot.right(), plot.top()), QPointF(plot.right(), plot.bottom()));
+        }
 
         // Horizontal guide lines at 25%, 50%, 75%, 100%.
         QFont gf = painter->font();
@@ -163,15 +203,38 @@ void UsageGraph::paint(QPainter *painter) {
             painter->drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
 
             if (lvl == 100 || (lvl == 50 && showMidTick)) {
-                QColor lblCol = m_mutedColor;
-                lblCol.setAlphaF(0.65);
-                painter->setPen(lblCol);
-                const QString tickTxt = (lvl == 100)
-                    ? (m_topTickLabel.isEmpty() ? QStringLiteral("100%") : m_topTickLabel)
-                    : (m_midTickLabel.isEmpty() ? QStringLiteral("50%") : m_midTickLabel);
-                painter->drawText(QRectF(plot.right() + 2.0, y - 6.0, rightPad - 4.0, 12.0),
-                                  Qt::AlignRight | Qt::AlignVCenter,
-                                  tickTxt);
+                const qreal tickTopY = (lvl == 100) ? (y - 3.0) : (y - 6.0);
+                if (showDualAxis) {
+                    // Left Y-axis tick (Primary series, e.g. Reads) in primaryColor.
+                    QColor lCol = m_primaryColor;
+                    lCol.setAlphaF(0.85);
+                    painter->setPen(lCol);
+                    const QString lTxt = (lvl == 100)
+                        ? (m_leftTopTickLabel.isEmpty() ? QStringLiteral("100%") : m_leftTopTickLabel)
+                        : (m_leftMidTickLabel.isEmpty() ? QStringLiteral("50%") : m_leftMidTickLabel);
+                    painter->drawText(QRectF(2.0, tickTopY, leftPad - 6.0, 12.0),
+                                      Qt::AlignRight | Qt::AlignVCenter, lTxt);
+
+                    // Right Y-axis tick (Secondary series, e.g. Writes) in secondaryColor.
+                    QColor rCol = m_secondaryColor;
+                    rCol.setAlphaF(0.85);
+                    painter->setPen(rCol);
+                    const QString rTxt = (lvl == 100)
+                        ? (m_topTickLabel.isEmpty() ? QStringLiteral("100%") : m_topTickLabel)
+                        : (m_midTickLabel.isEmpty() ? QStringLiteral("50%") : m_midTickLabel);
+                    painter->drawText(QRectF(plot.right() + 4.0, tickTopY, rightPad - 6.0, 12.0),
+                                      Qt::AlignLeft | Qt::AlignVCenter, rTxt);
+                } else {
+                    QColor lblCol = m_mutedColor;
+                    lblCol.setAlphaF(0.65);
+                    painter->setPen(lblCol);
+                    const QString tickTxt = (lvl == 100)
+                        ? (m_topTickLabel.isEmpty() ? QStringLiteral("100%") : m_topTickLabel)
+                        : (m_midTickLabel.isEmpty() ? QStringLiteral("50%") : m_midTickLabel);
+                    painter->drawText(QRectF(plot.right() + 2.0, tickTopY, rightPad - 4.0, 12.0),
+                                      Qt::AlignRight | Qt::AlignVCenter,
+                                      tickTxt);
+                }
             }
         }
     } else {
@@ -182,7 +245,7 @@ void UsageGraph::paint(QPainter *painter) {
         painter->drawLine(QPointF(plot.left(), plot.bottom()), QPointF(plot.right(), plot.bottom()));
     }
 
-    // Secondary series (GPU Memory Bandwidth %) rendered underneath primary compute curve.
+    // Secondary series (GPU Mem BW%, Disk Writes, or Swap%) rendered underneath primary curve.
     if (m_secondary.size() >= kMinPlotSamples) {
         QPainterPath secLine, secArea;
         QPointF secLast;
@@ -190,16 +253,30 @@ void UsageGraph::paint(QPainter *painter) {
         buildCurve(m_secondary, plot, secLine, secArea, secLast, secPeak);
 
         QColor secFill = m_secondaryColor;
-        secFill.setAlphaF(showDetails ? 0.10 : 0.06);
+        secFill.setAlphaF(showDualAxis ? 0.13 : (showDetails ? 0.10 : 0.06));
         painter->setPen(Qt::NoPen);
         painter->setBrush(secFill);
         painter->drawPath(secArea);
 
         QColor secStroke = m_secondaryColor;
-        secStroke.setAlphaF(showDetails ? 0.72 : 0.55);
-        painter->setPen(QPen(secStroke, showDetails ? 1.2 : 1.0, Qt::DashLine, Qt::RoundCap));
+        secStroke.setAlphaF(showDualAxis ? 0.90 : (showDetails ? 0.72 : 0.55));
+        QPen secPen(secStroke, showDualAxis ? 1.5 : (showDetails ? 1.2 : 1.0), Qt::DashLine, Qt::RoundCap);
+        if (showDualAxis)
+            secPen.setDashPattern({5.0, 3.0});
+        painter->setPen(secPen);
         painter->setBrush(Qt::NoBrush);
         painter->drawPath(secLine);
+
+        // Live endpoint dot on secondary series in dual-axis mode when active.
+        if (showDualAxis && m_secondary.last().toInt() > 0) {
+            QColor sHalo = m_secondaryColor;
+            sHalo.setAlphaF(0.30);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(sHalo);
+            painter->drawEllipse(secLast, 3.6, 3.6);
+            painter->setBrush(m_secondaryColor);
+            painter->drawEllipse(secLast, 1.8, 1.8);
+        }
     }
 
     // Primary series (SM% compute or Host CPU%).
@@ -247,24 +324,26 @@ void UsageGraph::paint(QPainter *painter) {
         lf.setWeight(QFont::DemiBold);
         painter->setFont(lf);
 
-        qreal xCursor = plot.left();
+        const qreal legendLeft = showDualAxis ? 6.0 : plot.left();
+        const qreal legendRight = showDualAxis ? (w - 6.0) : plot.right();
+        qreal xCursor = legendLeft;
         if (!m_primaryLabel.isEmpty()) {
             painter->setPen(m_primaryColor);
             const qreal pw = painter->fontMetrics().horizontalAdvance(m_primaryLabel) + 4.0;
             painter->drawText(QRectF(xCursor, 2.0, pw, 14.0), Qt::AlignLeft | Qt::AlignVCenter, m_primaryLabel);
             xCursor += pw + 10.0;
         }
-        if (!m_secondaryLabel.isEmpty() && xCursor + 54.0 < plot.right()) {
+        if (!m_secondaryLabel.isEmpty() && xCursor + 54.0 < legendRight) {
             painter->setPen(m_secondaryColor);
             const qreal sw = painter->fontMetrics().horizontalAdvance(m_secondaryLabel) + 4.0;
-            painter->drawText(QRectF(xCursor, 2.0, qMin(sw, plot.right() - xCursor), 14.0), Qt::AlignLeft | Qt::AlignVCenter, m_secondaryLabel);
+            painter->drawText(QRectF(xCursor, 2.0, qMin(sw, legendRight - xCursor), 14.0), Qt::AlignLeft | Qt::AlignVCenter, m_secondaryLabel);
             xCursor += sw + 8.0;
         }
         const QString peakStr = m_peakLabel.isEmpty() ? QStringLiteral("PEAK %1%").arg(peak) : m_peakLabel;
         const qreal peakW = painter->fontMetrics().horizontalAdvance(peakStr) + 6.0;
-        if (w >= 210.0 && xCursor + peakW < plot.right()) {
+        if (w >= 210.0 && xCursor + peakW < legendRight) {
             painter->setPen(m_mutedColor);
-            painter->drawText(QRectF(plot.left(), 2.0, plot.width(), 14.0),
+            painter->drawText(QRectF(legendLeft, 2.0, legendRight - legendLeft, 14.0),
                               Qt::AlignRight | Qt::AlignVCenter,
                               peakStr);
         }

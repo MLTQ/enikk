@@ -16,6 +16,9 @@ class UsageGraph : public QQuickPaintedItem {
     Q_PROPERTY(QString primaryLabel READ primaryLabel WRITE setPrimaryLabel NOTIFY dataChanged)
     Q_PROPERTY(QString secondaryLabel READ secondaryLabel WRITE setSecondaryLabel NOTIFY dataChanged)
     Q_PROPERTY(QString peakLabel READ peakLabel WRITE setPeakLabel NOTIFY dataChanged)
+    Q_PROPERTY(bool dualAxis READ dualAxis WRITE setDualAxis NOTIFY dataChanged)
+    Q_PROPERTY(QString leftTopTickLabel READ leftTopTickLabel WRITE setLeftTopTickLabel NOTIFY dataChanged)
+    Q_PROPERTY(QString leftMidTickLabel READ leftMidTickLabel WRITE setLeftMidTickLabel NOTIFY dataChanged)
     Q_PROPERTY(QString topTickLabel READ topTickLabel WRITE setTopTickLabel NOTIFY dataChanged)
     Q_PROPERTY(QString midTickLabel READ midTickLabel WRITE setMidTickLabel NOTIFY dataChanged)
     Q_PROPERTY(bool detailed READ detailed WRITE setDetailed NOTIFY dataChanged)
@@ -43,6 +46,15 @@ public:
 
     QString peakLabel() const { return m_peakLabel; }
     void setPeakLabel(const QString &l);
+
+    bool dualAxis() const { return m_dualAxis; }
+    void setDualAxis(bool d);
+
+    QString leftTopTickLabel() const { return m_leftTopTickLabel; }
+    void setLeftTopTickLabel(const QString &l);
+
+    QString leftMidTickLabel() const { return m_leftMidTickLabel; }
+    void setLeftMidTickLabel(const QString &l);
 
     QString topTickLabel() const { return m_topTickLabel; }
     void setTopTickLabel(const QString &l);
@@ -78,6 +90,9 @@ private:
     QString m_primaryLabel;
     QString m_secondaryLabel;
     QString m_peakLabel;
+    bool m_dualAxis = false;
+    QString m_leftTopTickLabel;
+    QString m_leftMidTickLabel;
     QString m_topTickLabel;
     QString m_midTickLabel;
     bool m_detailed = false;

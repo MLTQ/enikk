@@ -301,13 +301,16 @@ Item {
                             Layout.fillHeight: true
                             Layout.minimumHeight: 46
                             detailed: true
+                            dualAxis: true
                             primarySeries: sysRamBay.r.diskLoadHistory || []
                             secondarySeries: sysRamBay.r.swapPctHistory || []
                             primaryLabel: "DISK→RAM " + (sysRamBay.r.diskLoadRateText || "0 B/s")
                             secondaryLabel: "SWAP " + (sysRamBay.r.swapPct || 0) + "%"
                             peakLabel: sysRamBay.r.diskLoadPeakText || "IDLE"
-                            topTickLabel: sysRamBay.r.diskLoadTopTick || ""
-                            midTickLabel: sysRamBay.r.diskLoadMidTick || ""
+                            leftTopTickLabel: sysRamBay.r.diskLoadTopTick || ""
+                            leftMidTickLabel: sysRamBay.r.diskLoadMidTick || ""
+                            topTickLabel: "100%"
+                            midTickLabel: "50%"
                             primaryColor: theme.cyan
                             secondaryColor: theme.green
                             gridColor: theme.border
